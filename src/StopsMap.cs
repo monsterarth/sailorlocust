@@ -122,7 +122,7 @@ namespace SailorLocust
             return best;
         }
 
-        public override void OnMouseMoveClient(MouseEvent args, GuiElementMap mapElem, StringBuilder hoverText)
+        void HoverText(MouseEvent args, GuiElementMap mapElem, StringBuilder hoverText)
         {
             if (failed || !Active || !Showing) return;
             KnownStop k = Under(args, mapElem);
@@ -131,15 +131,33 @@ namespace SailorLocust
             hoverText.AppendLine(SailorLocustSystem.T("map-click-add"));
         }
 
+        long lastAddMs; string lastAdded;
+
         public override void OnMouseUpClient(MouseEvent args, GuiElementMap mapElem)
         {
+            // the map gets the release too (taking it left the map stuck to the mouse, dragging); a release that ends a
+            // drag of the map adds nothing, and the same stop is not added twice in a row by one click
             if (failed || !Active || !Showing || args.Button != EnumMouseButton.Left) return;
+            if (mapElem.IsDragingMap && dragged(args)) return;
             KnownStop k = Under(args, mapElem);
             if (k == null) return;
+            long now = capi.ElapsedMilliseconds;
+            if (k.Name == lastAdded && now - lastAddMs < 1500) return;
+            lastAdded = k.Name; lastAddMs = now;
             PickFor.Add(k.Name);
             capi.ShowChatMessage(SailorLocustSystem.T("map-added", k.Name));
-            args.Handled = true;
         }
+
+        int downX = int.MinValue, downY;
+
+        public override void OnMouseMoveClient(MouseEvent args, GuiElementMap mapElem, StringBuilder hoverText)
+        {
+            if (!mapElem.IsDragingMap) { downX = args.X; downY = args.Y; }
+            HoverText(args, mapElem, hoverText);
+        }
+
+        /// <summary>The mouse moved more than a few pixels since the button went down: the map was being dragged.</summary>
+        bool dragged(MouseEvent args) { return downX != int.MinValue && Math.Abs(args.X - downX) + Math.Abs(args.Y - downY) > 6; }
 
         public override void Dispose()
         {

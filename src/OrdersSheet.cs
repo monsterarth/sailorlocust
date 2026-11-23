@@ -56,7 +56,8 @@ namespace SailorLocust
         long listener;
         string shownStatus; bool shownRunning;
         bool composing;
-        int selected = -1;
+        int selected = -1, first;
+        const int PageRows = 10;
 
         public EntitySailorLocust Locust { get { return locust; } }
 
@@ -98,15 +99,25 @@ namespace SailorLocust
             ElementBounds leftBox = at(0, top, L, 380), rightBox = at(R, top, RW, 380);
             build.Add(c => c.AddInset(leftBox, 2));
             build.Add(c => c.AddInset(rightBox, 2));
-            ElementBounds routeTitle = at(10, top + 8, L - 20, 22);
+            // a route longer than the box is shown a page at a time, the page that has the stop chosen
+            if (selected >= 0 && (selected < first || selected >= first + PageRows)) first = selected / PageRows * PageRows;
+            if (first >= stops.Count) first = Math.Max(0, (stops.Count - 1) / PageRows * PageRows);
+            bool paged = stops.Count > PageRows;
+            ElementBounds routeTitle = at(10, top + 8, paged ? L - 110 : L - 20, 22);
             build.Add(c => c.AddStaticText(SailorLocustSystem.T("sheet-stops"), small, routeTitle));
+            if (paged)
+            {
+                ElementBounds prev = at(L - 96, top + 4, 40, 26), next = at(L - 52, top + 4, 40, 26);
+                build.Add(c => c.AddSmallButton("◀", () => Page(-1), prev));
+                build.Add(c => c.AddSmallButton("▶", () => Page(1), next));
+            }
             double y = top + 36;
             if (stops.Count == 0)
             {
                 ElementBounds empty = at(10, y, L - 20, 44);
                 build.Add(c => c.AddStaticText(SailorLocustSystem.T("sheet-empty"), detail, empty));
             }
-            for (int i = 0; i < stops.Count && i < MaxStops; i++)
+            for (int i = first; i < stops.Count && i < first + PageRows; i++)
             {
                 int row = i;
                 Stop stop = stops[i];
@@ -185,7 +196,7 @@ namespace SailorLocust
                 .BeginChildElements(bg);
             foreach (Action<GuiComposer> step in build) step(composer);
             SingleComposer = composer.EndChildElements().Compose();
-            for (int i = 0; i < stops.Count && i < MaxStops; i++) SingleComposer.GetToggleButton("stop" + i)?.SetValue(i == selected);
+            for (int i = first; i < stops.Count && i < first + PageRows; i++) SingleComposer.GetToggleButton("stop" + i)?.SetValue(i == selected);
             if (selected >= 0 && selected < stops.Count && !IsBuoy(stops[selected].Name))
                 SingleComposer.GetNumberInput("wait")?.SetValue((stops[selected].Wait >= 0 ? stops[selected].Wait : 60).ToString());
             shownStatus = null;
@@ -229,6 +240,17 @@ namespace SailorLocust
                 sb.Append('\n');
             }
             capi.Network.SendEntityPacket(locust.EntityId, EntitySailorLocust.PacketSaveOrders, Encoding.UTF8.GetBytes(sb.ToString()));
+        }
+
+        bool Page(int by)
+        {
+            int pages = Math.Max(1, (stops.Count + PageRows - 1) / PageRows);
+            int page = Math.Max(0, Math.Min(pages - 1, first / PageRows + by));
+            first = page * PageRows;
+            // the stop chosen moves to the page shown
+            if (selected < first || selected >= first + PageRows) selected = Math.Min(first, stops.Count - 1);
+            Compose();
+            return true;
         }
 
         void Select(int row)
@@ -317,8 +339,9 @@ namespace SailorLocust
     /// <summary>The docks and buoys the player knows, nearest first, to add one to the route; and the way to the map.</summary>
     public class GuiDialogAddStop : GuiDialog
     {
-        const int Shown = 16;
+        const int Shown = 10;
         readonly GuiDialogSailingOrders sheet;
+        int page;
 
         public override string ToggleKeyCombinationCode { get { return null; } }
 
@@ -346,7 +369,9 @@ namespace SailorLocust
                 build.Add(c => c.AddStaticText(SailorLocustSystem.T(StopsMapLayer.Received ? "orders-known-none" : "add-loading"), CairoFont.WhiteDetailText(), none));
                 y += 50;
             }
-            for (int i = 0; i < list.Count && i < Shown; i++)
+            int pages = Math.Max(1, (list.Count + Shown - 1) / Shown);
+            page = Math.Max(0, Math.Min(pages - 1, page));
+            for (int i = page * Shown; i < list.Count && i < (page + 1) * Shown; i++)
             {
                 KnownStop k = list[i];
                 int d = (int)Math.Sqrt((k.X - me.X) * (k.X - me.X) + (k.Z - me.Z) * (k.Z - me.Z));
@@ -354,6 +379,14 @@ namespace SailorLocust
                 ElementBounds b = at(0, y, W, 26);
                 build.Add(c => c.AddSmallButton(label, () => { sheet.Add(k.Name); TryClose(); return true; }, b));
                 y += 30;
+            }
+            if (pages > 1)
+            {
+                ElementBounds prev = at(0, y, 50, 26), pageText = at(60, y + 4, W - 120, 22), next = at(W - 50, y, 50, 26);
+                build.Add(c => c.AddSmallButton("◀", () => { page--; SingleComposer?.Dispose(); Compose(); return true; }, prev));
+                build.Add(c => c.AddStaticText(SailorLocustSystem.T("add-page", page + 1, pages, list.Count), CairoFont.WhiteDetailText(), pageText));
+                build.Add(c => c.AddSmallButton("▶", () => { page++; SingleComposer?.Dispose(); Compose(); return true; }, next));
+                y += 32;
             }
             y += 6;
             ElementBounds map = at(0, y, 180, 28), close = at(W - 120, y, 120, 28);

@@ -77,8 +77,21 @@ namespace SailorLocust
             try { return value == null ? fallback : Convert.ToDouble(value); } catch { return fallback; }
         }
 
-        /// <summary>throttle: 1 is a player paddling forward; turn: 1 the left key, -1 the right key.</summary>
-        public void Set(Entity boat, double throttle, int turn)
+        /// <summary>
+        /// Radians a second the boat turns with a key held (the game's own boats: half a radian; the long boats of
+        /// other mods much less). From the same numbers Set gives the boat: the turning speed, taken thirty times a
+        /// second and scaled by thirty.
+        /// </summary>
+        public double TurnRate(Entity boat)
+        {
+            double mult = Number(multiplier?.GetValue(boat), 1);
+            double turning = turnSpeed != null ? Number(turnSpeed.GetValue(boat), mult) : mult;
+            double frame = Vintagestory.API.Config.GlobalConstants.PhysicsFrameTime;
+            return Math.Max(0.02, 0.5 * turning * frame * 30 * frame * 30);
+        }
+
+        /// <summary>throttle: 1 is a player paddling forward; turn: 1 the left key, -1 the right key, and anything between for less helm.</summary>
+        public void Set(Entity boat, double throttle, double turn)
         {
             double frame = Vintagestory.API.Config.GlobalConstants.PhysicsFrameTime;
             double mult = Number(multiplier?.GetValue(boat), 1);
@@ -112,6 +125,7 @@ namespace SailorLocust
         bool pathReached;
 
         Vec3d progressFrom;
+        float progressYaw; double spunFor;
         double progressTimer;
         double backoffLeft;
         int backoffSide = 1;
@@ -210,6 +224,32 @@ namespace SailorLocust
         void Keys(bool forward, bool back, bool left, bool right)
         {
             heldLeft = left; heldRight = right;
+            helm = left == right ? 0 : (left ? 1 : -1);
+            Drive(forward, back);
+        }
+
+        /// <summary>The helm as it lies now: 1 hard over to the left key's side, -1 to the right key's.</summary>
+        double helm;
+        /// <summary>How fast the helm goes over, each second, as a share of what is left to go (a player's boat eases at 1).</summary>
+        const double HelmEase = 4;
+        /// <summary>The bow this far off its mark (radians) puts the helm hard over; nearer, in proportion.</summary>
+        const double HelmFull = 0.35;
+
+        /// <summary>
+        /// The helm as a sailor holds it on a course: put over by as much as the bow is off, and moved over rather than
+        /// thrown. Held keys throw it hard over and back at once, which is right for the work in a berth and makes a
+        /// boat on a course twitch from side to side.
+        /// </summary>
+        void Steer(bool forward, double turn, float dt)
+        {
+            helm += (GameMath.Clamp(turn, -1, 1) - helm) * Math.Min(1, dt * HelmEase);
+            // what the bow's own turning is read against: the helm well over to one side
+            heldLeft = helm > 0.3; heldRight = helm < -0.3;
+            Drive(forward, false);
+        }
+
+        void Drive(bool forward, bool back)
+        {
             forwardHeld = forward && !back;
             Entity boat = locust.Boat;
             if (boat == null) return;
@@ -225,7 +265,8 @@ namespace SailorLocust
             if (gentle && throttle > 0) throttle = sails ? 0.3 : 0.5;
             // under sail counts as going forward too, for the measure of the boat's speed
             forwardHeld = throttle > 0;
-            drive.Set(boat, throttle, left == right ? 0 : (left ? 1 : -1));
+            if (throttle != throttleNow) { throttleNow = throttle; throttleFor = 0; }
+            drive.Set(boat, throttle, helm);
         }
 
         /// <summary>Hands off: no key held, the sail it set taken in.</summary>
@@ -347,7 +388,7 @@ namespace SailorLocust
             if (!found) { entryX = berthX + fx * (halfLength + 4); entryZ = berthZ + fz * (halfLength + 4); outerX = entryX; outerZ = entryZ; }
             berthPhase = outerX == entryX && outerZ == entryZ ? 1 : 0;
             LastBerthX = berthX; LastBerthZ = berthZ;
-            if (SailorLocustSystem.Config.Debug) sapi.Logger.Notification("[sailorlocust] berth at " + marker.Name + " for " + boat.Code.Path + ": edge " + edge.ToString("0.0") + ", boat " + (2 * halfLength).ToString("0.0") + " x " + (2 * halfWidth).ToString("0.0") + ", entry " + (found ? "along the pier" : "straight out") + "; from the post: berth " + Rel(berthX, berthZ, marker) + ", head " + Rel(entryX, entryZ, marker) + ", out " + Rel(outerX, outerZ, marker) + ", boat " + Rel(boat.Pos.X, boat.Pos.Z, marker) + "; blocked lanes " + blockedHere + " (side it comes from) and " + blockedThere + ", slid " + shift.ToString("0.0") + " along the pier, comes in " + offset.ToString("0.0") + " out from the berth's line, phase " + berthPhase);
+            if (SailorLocustSystem.Config.Debug) sapi.Logger.Notification("[sailorlocust] berth at " + marker.Name + " for " + boat.Code.Path + ": edge " + edge.ToString("0.0") + ", boat " + (2 * halfLength).ToString("0.0") + " x " + (2 * halfWidth).ToString("0.0") + ", entry " + (found ? "along the pier" : "straight out") + "; from the post: berth " + Rel(berthX, berthZ, marker) + ", head " + Rel(entryX, entryZ, marker) + ", out " + Rel(outerX, outerZ, marker) + ", boat " + Rel(boat.Pos.X, boat.Pos.Z, marker) + "; blocked lanes " + blockedHere + " (side it comes from) and " + blockedThere + ", slid " + shift.ToString("0.0") + " along the pier, comes in " + offset.ToString("0.0") + " out from the berth's line, phase " + berthPhase + "; the boat turns " + (TurnRate(boat) * 180 / Math.PI).ToString("0.0") + " degrees a second, makes " + OarSpeed(boat).ToString("0.0") + " blocks a second under oars" + (unitSpeed > 0 ? "" : " (a guess)"));
         }
 
         static string Rel(double x, double z, Marker m) { return (x - m.X - 0.5).ToString("0.0") + "/" + (z - m.Z - 0.5).ToString("0.0"); }
@@ -533,6 +574,50 @@ namespace SailorLocust
                 }
             }
             return true;
+        }
+
+        /// <summary>Open water under the whole hull of a boat lying there at that yaw, and that much round it.</summary>
+        internal static bool HullClearAt(LocalNav nav, int y, double x, double z, float yaw, double halfLength, double halfWidth, double margin)
+        {
+            Vec3f v = EntityPos.GetViewVector(0, yaw);
+            double l = Math.Sqrt(v.X * v.X + v.Z * v.Z);
+            if (l < 1e-6) return false;
+            return HullClear(nav, y, x, z, v.X / l, v.Z / l, halfLength + margin, halfWidth + margin);
+        }
+
+        /// <summary>
+        /// The open water nearest to a point where the whole hull of a boat lies clear, in the look at the water the
+        /// caller has just taken round that point (nav.Scan): at the yaw it has if it may, or turned an eighth or a
+        /// quarter of a circle. False when the look shows no such place.
+        /// </summary>
+        internal static bool FindHullWater(LocalNav nav, int waterY, double cx, double cz, float yaw, double halfLength, double halfWidth, out double x, out double z, out float outYaw)
+        {
+            x = cx; z = cz; outYaw = yaw;
+            var cells = new List<KeyValuePair<double, int>>();
+            for (int dz = -LocalNav.R + 4; dz <= LocalNav.R - 4; dz++)
+            {
+                for (int dx = -LocalNav.R + 4; dx <= LocalNav.R - 4; dx++)
+                {
+                    int clear = nav.Clearance(Math.Floor(cx) + dx + 0.5, Math.Floor(cz) + dz + 0.5);
+                    if (clear < 3) continue;
+                    cells.Add(new KeyValuePair<double, int>(dx * dx + dz * dz - Math.Min(clear, 5) * 6, (dz + LocalNav.R) * LocalNav.N + dx + LocalNav.R));
+                }
+            }
+            cells.Sort((a, b) => a.Key.CompareTo(b.Key));
+            int tried = 0;
+            foreach (var cell in cells)
+            {
+                double wx = Math.Floor(cx) + cell.Value % LocalNav.N - LocalNav.R + 0.5, wz = Math.Floor(cz) + cell.Value / LocalNav.N - LocalNav.R + 0.5;
+                for (int k = 0; k < 4; k++)
+                {
+                    float tryYaw = yaw + (k == 0 ? 0 : k == 1 ? 1 : k == 2 ? -1 : 2) * GameMath.PIHALF / 2;
+                    if (!HullClearAt(nav, waterY, wx, wz, tryYaw, halfLength, halfWidth, 0.7)) continue;
+                    x = wx; z = wz; outYaw = tryYaw;
+                    return true;
+                }
+                if (++tried >= 400) break;
+            }
+            return false;
         }
 
         /// <summary>Cells not open water in a strip of that half width from a point out along the pier, one way.</summary>
@@ -791,7 +876,14 @@ namespace SailorLocust
                             if (!turnsFree)
                             {
                                 leaving = true; leaveFor = 0; leaveAx = lx / ll; leaveAz = lz / ll; leaveName = marker.Name;
-                                leaveX = berthX + leaveAx * (lhl + 6); leaveZ = berthZ + leaveAz * (lhl + 6);
+                                // as far along the line as it takes to have water to turn in (a long boat backed out of a slip is
+                                // still between the pier heads a length out)
+                                double outBy = lhl + 6;
+                                for (double more = 0; more <= 2 * lhl + 8; more += 2)
+                                {
+                                    if (HullClear(system.SharedNav, marker.Y, berthX + leaveAx * (lhl + 6 + more), berthZ + leaveAz * (lhl + 6 + more), leaveAx, leaveAz, lhl + 1, lhl * 0.7 + 1)) { outBy = lhl + 6 + more; break; }
+                                }
+                                leaveX = berthX + leaveAx * outBy; leaveZ = berthZ + leaveAz * outBy;
                             }
                             if (SailorLocustSystem.Config.Debug) sapi.Logger.Notification("[sailorlocust] " + boat.Code.Path + " leaves " + marker.Name + (turnsFree ? " turning off, it has room" : " along the pier first, " + (Bow(boat).X * leaveAx + Bow(boat).Y * leaveAz > 0 ? "bow first" : "astern")));
                         }
@@ -865,12 +957,14 @@ namespace SailorLocust
                 viaKind = 0;
                 return;
             }
-            if (viaKind == Marker.RoleEntry && dist <= cfg.BuoyPassRadius)
+            // a port's own buoys are gates, passed close; a buoy of the route is a mark, passed at the distance of the settings
+            double gate = Math.Min(cfg.BuoyPassRadius, 9);
+            if (viaKind == Marker.RoleEntry && dist <= gate)
             {
                 entryPassedFor = StopIndex + "|" + stop.Name; viaKind = 0; Route = null; path = null;
                 return;
             }
-            if (viaKind == Marker.RoleExit && dist <= cfg.BuoyPassRadius)
+            if (viaKind == Marker.RoleExit && dist <= gate)
             {
                 exitVia = null; viaKind = 0; Route = null; path = null;
                 return;
@@ -897,7 +991,9 @@ namespace SailorLocust
             if (berthed)
             {
                 double toBerth = Math.Sqrt(Sq(glideX - bx) + Sq(glideZ - bz));
-                if (berthPhase == 0 && (dist < Math.Max(6, hl * 0.75) || passedIt || spinFor > 10 || (arriveWhy != null && dist < Math.Max(12, hl))))
+                // a boat is given the time to come right round and half as much again before a turn counts as too long
+                double spinLimit = Math.Max(10, 3 * QuarterTurn(boat)), nearLimit = Math.Max(45, 30 + 6 * QuarterTurn(boat));
+                if (berthPhase == 0 && (dist < Math.Max(6, hl * 0.75) || passedIt || spinFor > spinLimit || (arriveWhy != null && dist < Math.Max(12, hl))))
                 {
                     if (SailorLocustSystem.Config.Debug) sapi.Logger.Notification("[sailorlocust] " + boat.Code.Path + " at the point out (" + dist.ToString("0.0") + " from it, " + toBerth.ToString("0.0") + " from the berth), to the head");
                     berthPhase = 1; arriveWhy = null; spinFor = 0;
@@ -913,9 +1009,14 @@ namespace SailorLocust
                     Vec3f v0 = boat.Pos.GetViewVector();
                     double along = Math.Abs(v0.X * axisX + v0.Z * axisZ) / Math.Max(1e-6, Math.Sqrt(v0.X * v0.X + v0.Z * v0.Z));
                     if (toBerth < 15) nearTimer += dt;
-                    bool atHead = dist < Math.Max(5, hl * 0.5) || (passedIt && along > 0.7) || (arriveWhy != null && dist < Math.Max(10, hl * 0.75));
+                    // past the head and in line counts as at the head only with the bow towards the berth: a boat that came
+                    // out to the point from the berth's side lies along the pier too, stern to the berth, and has to come
+                    // round out here, in open water, not in the lane in (seen on the server: three backings off each time)
+                    double inX = glideX - entryX, inZ = glideZ - entryZ, inL = Math.Max(1e-6, Math.Sqrt(inX * inX + inZ * inZ));
+                    bool bowIn = (bow.X * inX + bow.Y * inZ) / inL > 0.7;
+                    bool atHead = dist < Math.Max(5, hl * 0.5) || (passedIt && bowIn) || (arriveWhy != null && dist < Math.Max(10, hl * 0.75));
                     bool alreadyIn = toBerth < Math.Max(4, hl * 0.4) && along > 0.9;
-                    if (atHead && !alreadyIn && along < 0.8 && loops < 2 && nearTimer <= 45 && spinFor <= 10)
+                    if (atHead && !alreadyIn && along < 0.8 && loops < 2 && nearTimer <= nearLimit && spinFor <= spinLimit)
                     {
                         // at the head but across the line: not turned in from there (it would run its bow into the pier); out
                         // again to the point on the line, round, and in straight
@@ -924,10 +1025,10 @@ namespace SailorLocust
                         if (SailorLocustSystem.Config.Debug) sapi.Logger.Notification("[sailorlocust] " + boat.Code.Path + " at the head of the berth at " + marker.Name + " but across the line (" + (Math.Acos(Math.Min(1, along)) * 180 / Math.PI).ToString("0") + " degrees off), round again");
                         return;
                     }
-                    if (atHead || alreadyIn || nearTimer > 45 || spinFor > 10)
+                    if (atHead || alreadyIn || nearTimer > nearLimit || spinFor > spinLimit)
                     {
                         // in along the pier, sail in
-                        if (SailorLocustSystem.Config.Debug) sapi.Logger.Notification("[sailorlocust] " + boat.Code.Path + " in along the pier: " + (atHead ? "at the head" : alreadyIn ? "already in line" : spinFor > 10 ? "turning on the spot too long" : "near the berth too long") + ", " + dist.ToString("0.0") + " from the head, " + toBerth.ToString("0.0") + " from the berth");
+                        if (SailorLocustSystem.Config.Debug) sapi.Logger.Notification("[sailorlocust] " + boat.Code.Path + " in along the pier: " + (atHead ? "at the head" : alreadyIn ? "already in line" : spinFor > spinLimit ? "turning on the spot too long" : "near the berth too long") + ", " + dist.ToString("0.0") + " from the head, " + toBerth.ToString("0.0") + " from the berth");
                         berthPhase = 2; glideTimer = 0; glideFrom = toBerth; spinFor = 0;
                         path = null; replanIn = 0; Route = null;
                         tx = glideX; tz = glideZ; dist = toBerth;
@@ -937,7 +1038,7 @@ namespace SailorLocust
                 }
                 if (berthPhase == 2)
                 {
-                    gentle = toBerth < 12;
+                    gentle = toBerth < 10;
                     glideTimer += dt;
                     if (arriveWhy != null && toBerth > 7) arriveWhy = null;
                     if (toBerth > 3 && retries < 1 && (arriveWhy != null || progressTimer > 6) && toBerth <= 12)
@@ -949,9 +1050,15 @@ namespace SailorLocust
                         if (SailorLocustSystem.Config.Debug) sapi.Logger.Notification("[sailorlocust] " + boat.Code.Path + " short of the berth at " + marker.Name + " (" + toBerth.ToString("0.0") + "), back to its head");
                         return;
                     }
-                    if (toBerth <= 1.6 || glideTimer > 30 + 5 * glideFrom || arriveWhy != null || (toBerth <= 6 && progressTimer > 5))
+                    // lying along the pier abreast of the berth, a few blocks out from its line: it is in, and the lines
+                    // pull it the rest. A long boat that came onto the line late would run on past the berth and have to
+                    // turn back across it (seen in the test: tied from 5 blocks off, lying square to the pier)
+                    Vec3f v2 = boat.Pos.GetViewVector();
+                    double lying = Math.Abs(v2.X * axisX + v2.Z * axisZ) / Math.Max(1e-6, Math.Sqrt(v2.X * v2.X + v2.Z * v2.Z));
+                    bool abreast = Math.Abs((bx - glideX) * axisX + (bz - glideZ) * axisZ) < 1.2 && toBerth < 3.5 && lying > 0.9;
+                    if (toBerth <= 1.6 || abreast || glideTimer > 30 + 5 * glideFrom || arriveWhy != null || (toBerth <= 6 && progressTimer > 5))
                     {
-                        string how = toBerth <= 1.6 ? "slid into the berth" : arriveWhy ?? (glideTimer > 30 + 5 * glideFrom ? "slow to get in" : "stopped short");
+                        string how = toBerth <= 1.6 ? "slid into the berth" : abreast ? "abreast of the berth" : arriveWhy ?? (glideTimer > 30 + 5 * glideFrom ? "slow to get in" : "stopped short");
                         if (toBerth > 7 + Math.Sqrt(Sq(glideX - berthX) + Sq(glideZ - berthZ)))
                         {
                             // not in the berth: it is not arrived. Round again; a second time short, it lets the berth go and waits
@@ -1032,7 +1139,8 @@ namespace SailorLocust
 
             // the way through the water in sight, looked at again every second or so
             replanIn -= dt;
-            if (path == null || replanIn <= 0 || pathIdx >= path.Count - 1)
+            // (and at once when the boat has come to the end of the way it has; aiming at the end from far off is not that)
+            if (path == null || replanIn <= 0 || (pathIdx >= path.Count - 1 && Sq(path[path.Count - 1].X - bx) + Sq(path[path.Count - 1].Y - bz) < Sq(5 + 2 * hard)))
             {
                 replanIn = 1.2;
                 if (nav == null) nav = system.SharedNav;
@@ -1051,6 +1159,10 @@ namespace SailorLocust
                 nav.Obstacles.Clear();
                 path = nav.Plan(bx, bz, goalX, goalZ, hard, soft, out pathReached);
                 ownClear = nav.Clearance(bx, bz);   // read now: the look at the water is shared, and the next boat's look replaces it
+                // with another boat near, the way is followed as it was found: making straight for a point far off took
+                // it across the other's bows (measured in the port test: twice the time hull against hull)
+                sightIdx = others.Count > 0 ? 0 : InSight(nav, path, bx, bz, hard, soft);
+                endIsGoal = pathReached;
                 if (dockingFor != null && berthPhase == 2 && LineClear(nav, bx, bz, glideX, glideZ))
                 {
                     // straight in along the pier: the water between is clear
@@ -1063,7 +1175,7 @@ namespace SailorLocust
                     path = new List<Vec2d> { new Vec2d(bx, bz) };
                     int n = Math.Max(2, (int)Math.Ceiling(Math.Abs(t1) / 2));
                     for (int k = 0; k <= n; k++) { double t = t1 * (n - k) / n; path.Add(new Vec2d(glideX + axisX * t, glideZ + axisZ * t)); }
-                    pathIdx = 0; pathReached = true;
+                    pathIdx = 0; pathReached = true; sightIdx = 0; endIsGoal = false;
                 }
                 pathIdx = 0;
                 bool edge = nav.UnknownCells > LocalNav.N * LocalNav.N / 8;
@@ -1093,9 +1205,18 @@ namespace SailorLocust
             }
 
             // no way made for a while: back off and look again
-            if (progressFrom == null) progressFrom = boat.Pos.XYZ;
-            if (boat.Pos.XYZ.SquareDistanceTo(progressFrom) > 2.5 * 2.5) { progressFrom = boat.Pos.XYZ; progressTimer = 0; if (StuckCount > 0 && backoffLeft <= 0) StuckCount = Math.Max(0, StuckCount - 1); }
-            else progressTimer += dt;
+            if (progressFrom == null) { progressFrom = boat.Pos.XYZ; progressYaw = boat.Pos.Yaw; spunFor = 0; }
+            if (boat.Pos.XYZ.SquareDistanceTo(progressFrom) > 2.5 * 2.5) { progressFrom = boat.Pos.XYZ; progressYaw = boat.Pos.Yaw; spunFor = 0; progressTimer = 0; if (StuckCount > 0 && backoffLeft <= 0) StuckCount = Math.Max(0, StuckCount - 1); }
+            else
+            {
+                progressTimer += dt;
+                // a boat turning where it lies is getting somewhere too (a long one takes more than 9 s to come round),
+                // for half a minute; not in the last run in to the berth, where standing still means it is as far as it gets
+                if (!(dockingFor != null && berthPhase == 2) && spunFor < 30 && Math.Abs(GameMath.AngleRadDistance(boat.Pos.Yaw, progressYaw)) > 0.3)
+                {
+                    spunFor += progressTimer; progressTimer = 0; progressYaw = boat.Pos.Yaw;
+                }
+            }
             if (backoffLeft <= 0 && progressTimer > 9) Stuck(boat, marker);
             if (backoffLeft > 0)
             {
@@ -1107,10 +1228,14 @@ namespace SailorLocust
             }
             if (path == null) { Keys(false, false, false, false); return; }
 
-            // aim at the point of the way a few blocks ahead
+            // aim at the point of the way a few blocks ahead, or at the farthest one in plain sight over clear water: the
+            // way is found block by block and runs in steps, and a boat that follows the steps weaves
             double look = 5 + 2 * hard;
+            if (sightIdx > pathIdx && sightIdx < path.Count) pathIdx = sightIdx;
             while (pathIdx < path.Count - 1 && Sq(path[pathIdx].X - bx) + Sq(path[pathIdx].Y - bz) < look * look) pathIdx++;
             Vec2d aim = path[pathIdx];
+            // the end of the way is the middle of a block; where it is bound is a point, and does not jump as the blocks do
+            if (endIsGoal && pathIdx == path.Count - 1 && Sq(aim.X - goalX) + Sq(aim.Y - goalZ) < 2.5) aim = new Vec2d(goalX, goalZ);
 
             Vec3f view = boat.Pos.GetViewVector();
             double fx = -view.X * headingSign, fz = -view.Z * headingSign;
@@ -1134,9 +1259,7 @@ namespace SailorLocust
             }
             prevFx = fx; prevFz = fz; havePrev = true;
 
-            bool turnPositive = angle > 0.05, turnNegative = angle < -0.05;
-            bool left = leftTurnsPositive ? turnPositive : turnNegative;
-            bool right = leftTurnsPositive ? turnNegative : turnPositive;
+            double turn = (leftTurnsPositive ? angle : -angle) / HelmFull;
 
             bool sails = HasSails(boat);
             bool forward;
@@ -1148,19 +1271,25 @@ namespace SailorLocust
                 int have = GameMath.Clamp(boat.WatchedAttributes.GetInt("sailPosition"), 0, 2);
                 int cruise = GameMath.Clamp(cfg.CruiseSail, 1, 2);
                 int want;
-                if (dist < 14 || absAngle > 1.1 || gentle) want = 0;
+                // a boat that still turns in a few blocks under one step of sail (the game's own sailing boat) keeps it up
+                // through the points of its coming in, to the last blocks before the berth: under oars it crawls. A long
+                // boat that turns wide under sail is brought in under oars, as it was
+                bool handy = berthed && SailSpeed() / TurnRate(boat) <= 6;
+                bool closeIn = gentle || (dist < 14 && !handy);
+                if (closeIn || absAngle > 1.1) want = 0;
                 else if (dist > 50 && ownClear >= soft && absAngle < 0.45) want = cruise;
                 else want = 1;
+                if (handy && want > 1 && (berthPhase >= 1 || dist < 30)) want = 1;
                 if (have == 2 && want == 1 && dist > 38 && ownClear > hard && absAngle < 0.8) want = 2;       // a little worse is not reason to shorten sail
                 if (have == 0 && want >= 1 && absAngle > 0.7) want = 0;                                         // sail goes up once the bow is about on the way
-                if (have >= 1 && want == 0 && dist >= 14 && absAngle < 1.3) want = have;                        // a wide turn is taken under the sail it has
+                if (have >= 1 && want == 0 && !closeIn && absAngle < 1.3) want = have;                        // a wide turn is taken under the sail it has
                 sailSince += dt;
                 if (want == have) { sailWanted = have; sailWantFor = 0; }
                 else
                 {
                     if (want != sailWanted) { sailWanted = want; sailWantFor = 0; }
                     sailWantFor += dt;
-                    bool berthing = want == 0 && (dist < 14 || gentle);
+                    bool berthing = want == 0 && closeIn;
                     if (berthing || (sailWantFor >= (want > have ? 2.5 : 1.5) && sailSince >= 6))
                     {
                         // one step at a time, as the game's own sail goes
@@ -1171,7 +1300,12 @@ namespace SailorLocust
                 forward = boat.WatchedAttributes.GetInt("sailPosition") == 0 && absAngle < 1.0;
             }
             else forward = absAngle < 1.0;
-            Keys(forward, false, left, right);
+            // on the way to the points of its coming in, a boat that turns slowly comes round where it lies before it
+            // goes on: under way it is carried past the point it makes for and off the line in (a drakkar takes 16 s to
+            // a quarter turn). A boat that turns fast is round before it has gone two blocks, and goes as it did
+            if (forward && dockingFor != null && berthPhase <= 1 && dist < hl + 25 && absAngle / TurnRate(boat) * OarSpeed(boat) > 0.35 * Math.Max(dist, 6)) forward = false;
+            Steer(forward, turn, dt);
+            NoteHelm(boat, dt, dist > 40 ? 0 : 1, Math.Atan2(fz, fx), Math.Atan2(az, ax), helm > 0.5 ? 1 : helm < -0.5 ? -1 : 0);
 
             statusIn -= dt;
             if (statusIn <= 0)
@@ -1180,6 +1314,73 @@ namespace SailorLocust
                 if (StuckCount >= 4) SetStatus("status-stuck", marker.Name);
                 else SetStatus("status-sailing", marker.Name, (int)dist);
             }
+        }
+
+        int sternFirst, bowSure; long bowOf;
+        double throttleNow, throttleFor, unitSpeed;
+
+        /// <summary>Radians a second this boat turns with the helm hard over.</summary>
+        double TurnRate(Entity boat) { return BoatDrive.For(boat)?.TurnRate(boat) ?? 0.5; }
+        /// <summary>Blocks a second under oars and under one step of sail, as measured on this boat (a guess until it has run straight a while).</summary>
+        double OarSpeed(Entity boat) { return (unitSpeed > 0 ? unitSpeed : 2.5) * (HasSails(boat) ? 0.3 : 1.0); }
+        double SailSpeed() { return (unitSpeed > 0 ? unitSpeed : 2.5) * 0.75; }
+        /// <summary>Seconds this boat takes to come round a quarter turn where it lies; the times it is given to turn in go by it.</summary>
+        double QuarterTurn(Entity boat) { return 1.571 / TurnRate(boat); }
+
+        /// <summary>For the self test's drawing of a port: the step of the coming in (-1 when not coming in to a berth), backing off, the helm.</summary>
+        public int BerthPhase { get { return dockingFor == null ? -1 : berthPhase; } }
+        public bool BackingOff { get { return backoffLeft > 0; } }
+        public double Helm { get { return helm; } }
+        public int HeadingSign { get { return headingSign; } }
+
+        int sightIdx;
+        bool endIsGoal;
+
+        /// <summary>
+        /// The farthest point of the way that the boat can make for in a straight line: all the water between as clear of
+        /// land and hulls as the way itself is over that stretch (the room the boat likes, where the way has it). The
+        /// blocks right round the boat are not asked: it is there already.
+        /// </summary>
+        static int InSight(LocalNav nav, List<Vec2d> path, double bx, double bz, int hard, int soft)
+        {
+            if (path == null || path.Count < 3) return 0;
+            double skip = hard + 2;
+            int best = 0, need = soft;
+            for (int j = 1; j < path.Count; j++)
+            {
+                double dx = path[j].X - bx, dz = path[j].Y - bz, len = Math.Sqrt(dx * dx + dz * dz);
+                if (len <= skip) continue;
+                need = Math.Min(need, nav.Clearance(path[j].X, path[j].Y));
+                if (need < 1) break;
+                bool clear = true;
+                for (double t = skip; t < len && clear; t += 0.5) clear = nav.Clearance(bx + dx / len * t, bz + dz / len * t) >= need;
+                if (clear) best = j;
+            }
+            return best;
+        }
+
+        /// <summary>How steady the helm is, for the self test: [0] on the open stretches, [1] within 40 blocks of where it is bound.</summary>
+        public readonly double[] HelmSeconds = new double[2], HelmBlocks = new double[2], HelmYaw = new double[2], HelmAim = new double[2];
+        public readonly int[] HelmFlips = new int[2], HelmChanges = new int[2];
+        /// <summary>Told every tick at the helm, when set: this pilot and a line of numbers (the self test writes them down).</summary>
+        public static Action<Pilot, string> HelmTrace;
+        double helmHeading, helmAim, helmX, helmZ, helmClock; int helmKey, helmSide, helmWhere = -1;
+
+        void NoteHelm(Entity boat, float dt, int where, double heading, double aim, int key)
+        {
+            helmClock += dt;
+            if (helmWhere == where && dt < 0.5)
+            {
+                HelmSeconds[where] += dt;
+                HelmBlocks[where] += Math.Sqrt(Sq(boat.Pos.X - helmX) + Sq(boat.Pos.Z - helmZ));
+                HelmYaw[where] += Math.Abs(GameMath.AngleRadDistance((float)helmHeading, (float)heading)) * 180 / Math.PI;
+                HelmAim[where] += Math.Abs(GameMath.AngleRadDistance((float)helmAim, (float)aim)) * 180 / Math.PI;
+                if (key != helmKey) HelmChanges[where]++;
+                if (key != 0 && helmSide != 0 && key != helmSide) HelmFlips[where]++;
+            }
+            if (key != 0) helmSide = key;
+            helmWhere = where; helmHeading = heading; helmAim = aim; helmKey = key; helmX = boat.Pos.X; helmZ = boat.Pos.Z;
+            HelmTrace?.Invoke(this, helmClock.ToString("0.000", CultureInfo.InvariantCulture) + "," + boat.Pos.X.ToString("0.00", CultureInfo.InvariantCulture) + "," + boat.Pos.Z.ToString("0.00", CultureInfo.InvariantCulture) + "," + (heading * 180 / Math.PI).ToString("0.0", CultureInfo.InvariantCulture) + "," + (aim * 180 / Math.PI).ToString("0.0", CultureInfo.InvariantCulture) + "," + key + "," + where + "," + Speed.ToString("0.00", CultureInfo.InvariantCulture));
         }
 
         /// <summary>
@@ -1222,12 +1423,45 @@ namespace SailorLocust
             backoffLeft = 3.5;
             backoffSide = -backoffSide;
             progressTimer = 0;
-            if (SailorLocustSystem.Config.Debug) sapi.Logger.Notification("[sailorlocust] no way made near " + (int)boat.Pos.X + " " + (int)boat.Pos.Z + ", backing off (" + StuckCount + ")");
+            if (SailorLocustSystem.Config.Debug) sapi.Logger.Notification("[sailorlocust] " + boat.Code.Path + ": no way made near " + (int)boat.Pos.X + " " + (int)boat.Pos.Z + " (" + (path == null ? "no way found" : "9 s without moving") + ", bound for " + marker.Name + "), backing off (" + StuckCount + ")");
             if (StuckCount >= 4) SetStatus("status-stuck", marker.Name);
+            // four times running without leaving the block it is in: the boat cannot move at all. With its hull over
+            // something solid (put down across a pier, shoved onto one) no key frees it: it is lifted to the nearest
+            // water its whole hull lies on. A boat held by another boat, its own hull on clear water, is left to wait
+            if (stuckFrom != null && Sq(boat.Pos.X - stuckFrom.X) + Sq(boat.Pos.Z - stuckFrom.Z) < 1) stuckSame++;
+            else { stuckFrom = boat.Pos.XYZ; stuckSame = 1; }
+            if (stuckSame >= 4 && Unwedge(boat)) { stuckFrom = null; stuckSame = 0; }
+        }
+
+        Vec3d stuckFrom;
+        int stuckSame;
+        /// <summary>Times a boat lying over something solid was lifted to clear water (the self test reads it).</summary>
+        public int Unwedged;
+
+        bool Unwedge(Entity boat)
+        {
+            LocalNav nav = system.SharedNav;
+            int waterY = nav.FindWaterY(boat.Pos.X, boat.Pos.Y, boat.Pos.Z);
+            if (waterY < 0) waterY = nav.FindWaterY(boat.Pos.X, sapi.World.SeaLevel - 1, boat.Pos.Z);
+            if (waterY < 0) waterY = sapi.World.SeaLevel - 1;
+            Docking.BoatSize(boat, out double hl, out double hw);
+            if (HullClearAt(nav, waterY, boat.Pos.X, boat.Pos.Z, boat.Pos.Yaw, hl, hw, 0)) return false;
+            nav.Obstacles.Clear();
+            nav.Scan(boat.Pos.X, boat.Pos.Z, waterY);
+            if (!FindHullWater(nav, waterY, boat.Pos.X, boat.Pos.Z, boat.Pos.Yaw, hl, hw, out double x, out double z, out float yaw)) return false;
+            sapi.Logger.Notification("[sailorlocust] " + boat.Code.Path + " lay over something solid at " + (int)boat.Pos.X + " " + (int)boat.Pos.Z + " and could not move: lifted to clear water at " + (int)x + " " + (int)z);
+            boat.Pos.SetPos(x, boat.Pos.Y, z);
+            boat.Pos.Yaw = yaw;
+            boat.Pos.Motion.X = 0; boat.Pos.Motion.Z = 0;
+            BoatDrive.For(boat)?.Set(boat, 0, 0);
+            path = null; replanIn = 0; progressFrom = null; progressTimer = 0; backoffLeft = 0; havePrev = false;
+            Unwedged++;
+            return true;
         }
 
         void MeasureSpeed(Entity boat, float dt)
         {
+            if (boat.EntityId != bowOf) { bowOf = boat.EntityId; bowSure = 0; sternFirst = 0; }
             if (speedFrom == null) { speedFrom = boat.Pos.XYZ; speedTimer = 0; return; }
             speedTimer += dt;
             if (speedTimer < 1) return;
@@ -1239,14 +1473,25 @@ namespace SailorLocust
             {
                 Vec3f view = boat.Pos.GetViewVector();
                 double along = mx * -view.X * headingSign + mz * -view.Z * headingSign;
-                if (along < -0.3 * Speed * speedTimer) { headingSign = -headingSign; havePrev = false; }
-                else if (along > 0.7 * Speed * speedTimer)
+                // the other end only when it ran astern along its own keel, two seconds running: a hull shoved sideways
+                // off a pier as it turns is not going astern. And a bow seen to lead for a while is the bow for good
+                if (along < -0.85 * Speed * speedTimer && bowSure < 6)
                 {
+                    bowSure = 0;
+                    if (++sternFirst >= 2) { headingSign = -headingSign; havePrev = false; sternFirst = 0; }
+                }
+                else sternFirst = 0;
+                if (along > 0.7 * Speed * speedTimer)
+                {
+                    if (bowSure < 6) bowSure++;
                     // the speed of the open stretches: the slow work near docks and shores is left out of the average
+                    // blocks a second for each unit of throttle, read off a steady straight run
+                    if (throttleNow > 0 && throttleFor >= 2) unitSpeed = unitSpeed <= 0 ? Speed / throttleNow : unitSpeed * 0.6 + Speed / throttleNow * 0.4;
                     if (Speed > topSpeed) topSpeed = Speed;
                     if (Speed >= 0.7 * topSpeed) CruiseSpeed = CruiseSpeed <= 0 ? Speed : CruiseSpeed * 0.7 + Speed * 0.3;
                 }
             }
+            throttleFor += speedTimer;
             speedFrom = now; speedTimer = 0;
         }
 

@@ -380,6 +380,19 @@ namespace SailorLocust
             Stamp(boat, ship.ShipId, gen);
             sapi.World.SpawnEntity(boat);
             ships.Remove(ship.ShipId);
+            if (tieAt == null)
+            {
+                // the whole hull on open water, not only its middle: a drakkar put down four blocks off a pier with its
+                // bow over it could not move at all (seen on the server: fifteen minutes in one block)
+                Docking.BoatSize(boat, out double hullHl, out double hullHw);
+                if (!Pilot.HullClearAt(nav, waterY, px, pz, ship.Yaw, hullHl, hullHw, 0.7) && Pilot.FindHullWater(nav, waterY, ship.X, ship.Z, ship.Yaw, hullHl, hullHw, out double hx, out double hz, out float hyaw))
+                {
+                    if (SailorLocustSystem.Config.Debug) sapi.Logger.Notification("[sailorlocust] ship " + Short(ship.ShipId) + ": no room for its hull at " + (int)px + " " + (int)pz + ", put on the water at " + (int)hx + " " + (int)hz);
+                    px = hx; pz = hz;
+                    boat.Pos.SetPos(px, y, pz);
+                    boat.Pos.Yaw = hyaw;
+                }
+            }
 
             string error = system.Install(boat, ship.OwnerUid, out EntitySailorLocust locust, ship.ShipId);
             if (error != null)

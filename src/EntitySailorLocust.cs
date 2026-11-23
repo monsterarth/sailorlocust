@@ -36,6 +36,8 @@ namespace SailorLocust
             EntitySailorLocust locust = Locust;
             if (locust == null) return;
             infotext.AppendLine(SailorLocustSystem.T("helm-info", locust.StatusText()));
+            // somebody else's ship: come aboard, but its orders are its owner's
+            if (!locust.MineToCommand((entity.Api as ICoreClientAPI)?.World.Player)) { infotext.AppendLine(SailorLocustSystem.T("helm-owner", locust.OwnerName)); return; }
             infotext.AppendLine(SailorLocustSystem.T("helm-hint"));
             infotext.AppendLine(SailorLocustSystem.T("helm-key"));
         }
@@ -43,6 +45,7 @@ namespace SailorLocust
         public override WorldInteraction[] GetInteractionHelp(IClientWorldAccessor world, EntitySelection es, IClientPlayer player, ref EnumHandling handled)
         {
             EntitySailorLocust locust = Locust;
+            if (locust != null && !locust.MineToCommand(player)) return null;
             IMountableSeat seat = locust?.PerchSeat(entity);
             var boxes = entity.GetBehavior<EntityBehaviorSelectionBoxes>();
             int index = es?.SelectionBoxIndex ?? 0;
@@ -238,6 +241,16 @@ namespace SailorLocust
                 return;
             }
             unmountedFor = 0;
+            // the player's game is told whether only the owner gives orders here, and who that is (a locust from an
+            // older version has no name written yet)
+            if (WatchedAttributes.GetBool("ownerOnly") != SailorLocustSystem.Config.OwnerOnly) WatchedAttributes.SetBool("ownerOnly", SailorLocustSystem.Config.OwnerOnly);
+            if (!ownerTold)
+            {
+                ownerTold = true;
+                string uid = WatchedAttributes.GetString("ownerUid", "");
+                if (uid.Length > 0 && WatchedAttributes.GetString("ownerName", "").Length == 0 && Api is ICoreServerAPI server)
+                    WatchedAttributes.SetString("ownerName", server.PlayerData.GetPlayerDataByUid(uid)?.LastKnownPlayername ?? "");
+            }
             if (MountedOn == null)
             {
                 // after a chunk loads the boat may come a moment later than the locust
@@ -279,6 +292,7 @@ namespace SailorLocust
             if (mode != EnumInteractMode.Interact) return;
             if (Api is ICoreClientAPI capi && byEntity == capi.World.Player.Entity)
             {
+                if (!MineToCommand(capi.World.Player)) { capi.TriggerIngameError(this, "err-notowner", SailorLocustSystem.T("helm-owner", OwnerName)); return; }
                 if (byEntity.Controls.Sneak) capi.Network.SendEntityPacket(EntityId, PacketPickup, null);
                 else
                 {
@@ -290,12 +304,30 @@ namespace SailorLocust
 
         public override WorldInteraction[] GetInteractionHelp(IClientWorldAccessor world, EntitySelection es, IClientPlayer player)
         {
+            if (!MineToCommand(player)) return new WorldInteraction[0];
             return new[]
             {
                 new WorldInteraction { ActionLangCode = SailorLocustSystem.Domain + ":orders-title", MouseButton = EnumMouseButton.Right },
                 new WorldInteraction { ActionLangCode = SailorLocustSystem.Domain + ":orders-pickup", MouseButton = EnumMouseButton.Right, HotKeyCode = "sneak" }
             };
         }
+
+        /// <summary>
+        /// In the player's game: this player gives this locust its orders (who placed it, a server admin, anyone where
+        /// the server leaves locusts open, or anyone for a locust nobody placed). The server decides again on every
+        /// order (MayCommand); this only keeps the orders sheet and its hints from somebody who is a passenger.
+        /// </summary>
+        public bool MineToCommand(IPlayer player)
+        {
+            if (!WatchedAttributes.GetBool("ownerOnly")) return true;
+            string owner = WatchedAttributes.GetString("ownerUid", "");
+            return owner.Length == 0 || (player != null && (owner == player.PlayerUID || player.HasPrivilege(Privilege.controlserver)));
+        }
+
+        /// <summary>The name of whoever placed it, for the player's game ("?" when the server does not know it).</summary>
+        public string OwnerName { get { string name = WatchedAttributes.GetString("ownerName", ""); return name.Length > 0 ? name : "?"; } }
+
+        bool ownerTold;
 
         public bool MayCommand(IServerPlayer player)
         {

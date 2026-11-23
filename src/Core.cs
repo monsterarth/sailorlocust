@@ -24,16 +24,22 @@ namespace SailorLocust
         public int OceanThreshold = 40;
         /// <summary>Blocks from a dock at which the boat counts as arrived.</summary>
         public double ArrivalRadius = 7;
-        /// <summary>Blocks from a buoy at which it counts as passed.</summary>
-        public double BuoyPassRadius = 9;
+        /// <summary>
+        /// Blocks from a buoy of the route at which it counts as passed: a buoy is a mark to sail by, not a place to
+        /// call at. (The buoys of a port, its way in and its way out, are passed at 9 blocks at most.)
+        /// </summary>
+        public double BuoyPassRadius = 24;
         /// <summary>Blocks from a port at which a boat asks for a berth (docks of the same name are the berths of one port).</summary>
         public double BerthAskDistance = 96;
         /// <summary>Seconds waited at a dock when the orders give none.</summary>
         public int DefaultWaitSeconds = 60;
         /// <summary>Sail setting on open water for boats with sails (0 furled, 1 half, 2 full).</summary>
         public int CruiseSail = 2;
-        /// <summary>True: only whoever placed a sailor locust may change its orders or take it back.</summary>
-        public bool OwnerOnly = false;
+        /// <summary>
+        /// True: only whoever placed a sailor locust (or a server admin) may change its orders, stop it or take it back;
+        /// anyone may come aboard and ride. False: any player may give it orders.
+        /// </summary>
+        public bool OwnerOnly = true;
         /// <summary>Etapa 2: sail on by time along the route while nobody is near (the boat leaves the world and comes back).</summary>
         public bool OffscreenSailing = true;
         /// <summary>Logs the pilot's decisions.</summary>
@@ -41,6 +47,22 @@ namespace SailorLocust
         /// <summary>A boat under orders with no player within UnseenDistance blocks leaves the world and sails on by time; it is put back when one comes within UnseenDistance - 40.</summary>
         public bool HideUnseen = true;
         public int UnseenDistance = 160;
+        /// <summary>The version of this file: one written by an older version of the mod is brought up to the defaults that changed since.</summary>
+        public int ConfigVersion = 0;
+
+        /// <summary>
+        /// A file from before 0.5.1 held the old defaults, written out: a buoy passed at 9 blocks, locusts open to any
+        /// player. Those two are moved to the new defaults; a value somebody chose (any other) is kept.
+        /// </summary>
+        public bool BringUpToDate()
+        {
+            if (ConfigVersion >= 2) return false;
+            bool changed = false;
+            if (BuoyPassRadius == 9) { BuoyPassRadius = new SailorConfig().BuoyPassRadius; changed = true; }
+            if (!OwnerOnly) { OwnerOnly = true; changed = true; }
+            ConfigVersion = 2;
+            return changed;
+        }
     }
 
     public class Marker
@@ -222,6 +244,7 @@ namespace SailorLocust
                     }
                 }
                 if (pick == null) { api.TriggerIngameError(this, "nolocust", T("err-nolocust")); return true; }
+                if (!pick.MineToCommand(api.World.Player)) { api.TriggerIngameError(this, "err-notowner", T("helm-owner", pick.OwnerName)); return true; }
                 api.Network.SendEntityPacket(pick.EntityId, EntitySailorLocust.PacketRefresh, null);
                 new GuiDialogSailingOrders(api, pick).TryOpen();
                 return true;
@@ -235,6 +258,7 @@ namespace SailorLocust
             {
                 SailorConfig loaded = api.LoadModConfig<SailorConfig>("sailorlocust.json");
                 if (loaded != null) Config = loaded;
+                if (Config.BringUpToDate() && loaded != null) api.Logger.Notification("[sailorlocust] settings from an older version: buoys are now passed at " + Config.BuoyPassRadius + " blocks and only its owner gives a locust orders (BuoyPassRadius, OwnerOnly in ModConfig/sailorlocust.json)");
                 api.StoreModConfig(Config, "sailorlocust.json");
             }
             catch (Exception e) { api.Logger.Warning("[sailorlocust] config not read, defaults used: " + e.Message); }
@@ -314,6 +338,9 @@ namespace SailorLocust
             e.Pos.SetPos(boat.Pos.X, boat.Pos.Y + 0.5, boat.Pos.Z);
             e.Pos.Yaw = boat.Pos.Yaw;
             e.WatchedAttributes.SetString("ownerUid", ownerUid ?? "");
+            // for the player's game: whose it is, and whether that matters on this server
+            if (!string.IsNullOrEmpty(ownerUid)) e.WatchedAttributes.SetString("ownerName", sapi.PlayerData.GetPlayerDataByUid(ownerUid)?.LastKnownPlayername ?? "");
+            e.WatchedAttributes.SetBool("ownerOnly", Config.OwnerOnly);
             sapi.World.SpawnEntity(e);
             e.Attach(boat, free);
             Fleet.Enlist(boat, e, shipId);

@@ -17,23 +17,34 @@ param(
     [switch]$NoShipwright,
     # keeps the world of the last run (to try a second start on the same save)
     [switch]$Keep,
-    [string]$Extra = ''
+    [string]$Extra = '',
+    # several runs at once: each with its own -Work folder and -Port, and -NoBuild after the first
+    [string]$Work = '',
+    [switch]$NoBuild,
+    # another build of the mod than the newest in dist (to measure one against the other)
+    [string]$Zip = '',
+    # the boat of the test of comings in (-Extra approach): drakkar, sailed, catboat or raft
+    [string]$Boat = '',
+    # other mods to load with it (zips), to try the mod beside one of the server's
+    [string[]]$AlsoMods = @()
 )
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $root = Split-Path (Split-Path $here)
-& (Join-Path $root 'build.ps1') -GameDir $GameDir -RuntimeDir $RuntimeDir
+if (-not $NoBuild) { & (Join-Path $root 'build.ps1') -GameDir $GameDir -RuntimeDir $RuntimeDir }
 
-$work = Join-Path $env:TEMP 'sailorlocust-selftest'
+$work = if ($Work) { $Work } else { Join-Path $env:TEMP 'sailorlocust-selftest' }
 $mods = Join-Path $work 'mods'
 $data = Join-Path $work 'data'
 if (-not $Keep -and (Test-Path $work)) { Remove-Item -Recurse -Force $work }
 if (Test-Path $mods) { Remove-Item -Recurse -Force $mods }
 New-Item -ItemType Directory -Force $mods, $data | Out-Null
-Copy-Item (Get-ChildItem (Join-Path $root 'dist') -Filter 'sailorlocust_*.zip' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName $mods
+if ($Zip) { Copy-Item $Zip $mods }
+else { Copy-Item (Get-ChildItem (Join-Path $root 'dist') -Filter 'sailorlocust_*.zip' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName $mods }
 if (-not $NoShipwright) {
     if (Test-Path $Shipwright) { Copy-Item $Shipwright $mods } else { "Shipwright not found at ${Shipwright}; its boat is skipped" }
 }
+foreach ($m in $AlsoMods) { Copy-Item $m $mods }
 "mods: " + ((Get-ChildItem $mods | ForEach-Object Name) -join ', ')
 
 # the server's settings: a known file as the mould, with this run's world, port and folders
@@ -60,6 +71,7 @@ $cfg.WorldConfig.WorldConfiguration = $wc
 $env:SAILORLOCUST_SELFTEST = '1'
 $env:SAILORLOCUST_SELFTEST_SECONDS = "$SailSeconds"
 if ($Extra) { $env:SAILORLOCUST_SELFTEST_MODE = $Extra }
+if ($Boat) { $env:SAILORLOCUST_SELFTEST_BOAT = $Boat }
 $server = Start-Process -FilePath (Join-Path $GameDir 'VintagestoryServer.exe') -PassThru -NoNewWindow `
     -ArgumentList "--dataPath `"$data`"" `
     -RedirectStandardOutput (Join-Path $work 'stdout.txt') -RedirectStandardError (Join-Path $work 'stderr.txt')

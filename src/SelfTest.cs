@@ -97,6 +97,23 @@ namespace SailorLocust
                 SailorLocustSystem.Config.Debug = true;
                 // a server with nobody on it: every boat would leave the world at once. The tests sail them in it
                 SailorLocustSystem.Config.HideUnseen = false;
+                string traceDir = Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_TRACE");
+                if (!string.IsNullOrEmpty(traceDir))
+                {
+                    var files = new Dictionary<Pilot, System.IO.StreamWriter>();
+                    Pilot.HelmTrace = (pilot, line) =>
+                    {
+                        if (!files.TryGetValue(pilot, out var w))
+                        {
+                            string label = "boat" + files.Count;
+                            foreach (Ship s in ships) if (s.Locust?.Pilot == pilot) label = s.Label.Replace(' ', '-');
+                            w = new System.IO.StreamWriter(System.IO.Path.Combine(traceDir, "helm-" + label + ".csv")) { AutoFlush = true };
+                            w.WriteLine("t,x,z,heading,aim,key,where,speed");
+                            files[pilot] = w;
+                        }
+                        w.WriteLine(line);
+                    };
+                }
                 sapi.Event.ServerRunPhase(EnumServerRunPhase.RunGame, () => sapi.Event.RegisterCallback(_ => Guard(PickSite), 3000));
             }
 
@@ -294,6 +311,13 @@ namespace SailorLocust
                 int recipes = 0;
                 foreach (var recipe in sapi.World.GridRecipes) if (recipe?.Name != null && recipe.Name.Domain == SailorLocustSystem.Domain) recipes++;
                 Check(recipes == 3, "the three recipes are loaded", recipes + " found");
+                // a settings file written by 0.5.0 holds the old defaults: those two move to the new ones, a chosen value stays
+                var oldFile = new SailorConfig { BuoyPassRadius = 9, OwnerOnly = false, ConfigVersion = 0 };
+                var chosen = new SailorConfig { BuoyPassRadius = 15, OwnerOnly = true, ConfigVersion = 0 };
+                var current = new SailorConfig { BuoyPassRadius = 9, OwnerOnly = false, ConfigVersion = 2 };
+                oldFile.BringUpToDate(); chosen.BringUpToDate(); current.BringUpToDate();
+                Check(oldFile.BuoyPassRadius == 24 && oldFile.OwnerOnly && chosen.BuoyPassRadius == 15 && chosen.OwnerOnly && current.BuoyPassRadius == 9 && !current.OwnerOnly,
+                    "old settings are brought up to date, chosen ones kept", "old file: buoy " + oldFile.BuoyPassRadius + ", owner only " + oldFile.OwnerOnly + "; chosen: buoy " + chosen.BuoyPassRadius + "; set after 0.5.1: buoy " + current.BuoyPassRadius + ", owner only " + current.OwnerOnly);
 
                 Pilot.Arrived += (locust, marker) =>
                 {
@@ -305,6 +329,7 @@ namespace SailorLocust
                 };
 
                 string withBuoy = mid != null ? "Alpha; 3\nMid\nBravo; 3" : "Alpha; 3\nBravo; 3";
+                if (Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_MODE") == "approach") { Approach(); return; }
                 if (docking) { Harbor(); return; }
                 if (port) { Port(); return; }
                 if (berths)
@@ -414,6 +439,175 @@ namespace SailorLocust
                 AddShip("vanilla raft", BoatType("EntityBoat", "raft"), fx, fz, -24, "Side; 5\nFar", new[] { "Side", "Side" });
                 if (ships.Count < 3) { Fail("the boats were launched"); Finish(); return; }
                 sapi.Event.RegisterGameTickListener(dt => Guard(() => WatchHarbor(dt)), 250);
+            }
+
+            // ---------------------------------------------------------------- one boat, coming in from all round
+
+            class Start { public string Dock, From; public double X, Z, Bearing, Dx, Dz; public bool Away, Fixed; }
+            readonly List<Start> starts = new List<Start>();
+            int startIdx = -1, apState, apArrivals, apRetries, apBacks, apDone, apFailed;
+            double apT0, apDist, apTurn, apStood, apPause, apYaw, apSumSecs, apSumTurn, apSumDist, apWorst;
+            bool apBackWas; Vec3d apLast;
+            Marker apHead, apSide;
+
+            /// <summary>
+            /// The harbour of the docking test and one boat (SAILORLOCUST_SELFTEST_BOAT: drakkar, sailed, catboat, raft),
+            /// alone. It is put down some fifty blocks off, to the north, north-east, east, south-east and south, bow
+            /// towards the harbour (and once bow away), and told to berth: at the head of a pier, and alongside in the
+            /// slip. Nothing else moves, so what is measured is the coming in itself: seconds, blocks sailed, degrees
+            /// turned, times it backed off or went round again.
+            /// </summary>
+            void Approach()
+            {
+                foreach (string code in new[] { "game:planks-oak-ud", "game:planks-oak-ns", "game:cobblestone-granite", "game:rock-granite", "game:soil-medium-none" })
+                {
+                    solidBlock = sapi.World.GetBlock(new AssetLocation(code));
+                    if (solidBlock != null && solidBlock.Id != 0) break;
+                }
+                if (solidBlock == null) { Fail("a block to build piers with"); Finish(); return; }
+                if (!NearestWater(midX, midZ, 70, 26, out harborX, out harborZ)) { Fail("open water for a harbour", "none of 53 x 53 near the buoy"); Finish(); return; }
+                int x0 = harborX - 12, z0 = harborZ - 12;
+                Fill(x0 - 2, waterY - 3, z0 - 2, x0 - 1, waterY + 2, z0 + 26);
+                Fill(x0, waterY, z0, x0 + 17, waterY + 1, z0 + 4);
+                Fill(x0, waterY, z0 + 20, x0 + 17, waterY + 1, z0 + 24);
+                apHead = PlaceDock("Head", x0 + 17, waterY + 2, z0 + 2, 2);
+                apSide = PlaceDock("Side", x0 + 9, waterY + 2, z0 + 20, 4);
+                if (apHead == null || apSide == null) { Fail("the harbour was built"); Finish(); return; }
+                Pass("the harbour was built", "piers of " + solidBlock.Code + " at " + x0 + "," + z0 + "; docks Head and Side");
+                string which = Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_BOAT") ?? "sailed";
+                bool shipwright = which == "drakkar" || which == "catboat";
+                // the middle of the water off the piers, and the points round it the boat starts from
+                double px = x0 + 40, pz = z0 + 12;
+                string[] names = { "north", "north-east", "east", "south-east", "south" };
+                foreach (string dock in new[] { "Head", "Side" })
+                {
+                    for (int i = 0; i < 5; i++)
+                    {
+                        double a = (-90 + 45 * i) * Math.PI / 180;
+                        if (!NearestWater((int)(px + Math.Cos(a) * 45), (int)(pz + Math.Sin(a) * 45), 16, 6, out int sx, out int sz)) continue;
+                        starts.Add(new Start { Dock = dock, From = names[i], X = sx + 0.5, Z = sz + 0.5 });
+                        if (i == 2) starts.Add(new Start { Dock = dock, From = "east, bow away", X = sx + 0.5, Z = sz + 0.5, Away = true });
+                    }
+                }
+                // SAILORLOCUST_SELFTEST_WEDGE=1: instead, the boat is put down as a ship coming back into sight was on the
+                // server: its middle on open water four blocks off a pier or the wall, its hull lying across them
+                if (Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_WEDGE") == "1")
+                {
+                    starts.Clear();
+                    starts.Add(new Start { Dock = "Head", From = "across the north pier (hull over it)", X = x0 + 9.5, Z = z0 + 8.5, Dx = 0, Dz = -1, Fixed = true });
+                    starts.Add(new Start { Dock = "Head", From = "bow into the back wall (hull over it)", X = x0 + 3.5, Z = z0 + 12.5, Dx = -1, Dz = 0, Fixed = true });
+                    starts.Add(new Start { Dock = "Side", From = "across the south pier (hull over it)", X = x0 + 9.5, Z = z0 + 15.5, Dx = 0, Dz = 1, Fixed = true });
+                }
+                // SAILORLOCUST_SELFTEST_WEDGE=2: instead, the boat is put down where ships came back into sight on the server:
+                // on open water right off its berth, abeam of it or a little along, bow at the pier or along it
+                if (Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_WEDGE") == "2")
+                {
+                    starts.Clear();
+                    double hx = x0 + 17.5, hz = z0 + 2.5;
+                    starts.Add(new Start { Dock = "Head", From = "abeam, 9 off, bow at the pier", X = hx + 10.5, Z = hz, Dx = -1, Dz = 0, Fixed = true });
+                    starts.Add(new Start { Dock = "Head", From = "abeam, 9 off, bow along the pier (south)", X = hx + 10.5, Z = hz, Dx = 0, Dz = 1, Fixed = true });
+                    starts.Add(new Start { Dock = "Head", From = "abeam, 9 off, bow along the pier (north)", X = hx + 10.5, Z = hz, Dx = 0, Dz = -1, Fixed = true });
+                    starts.Add(new Start { Dock = "Head", From = "6 along and 5 off, bow at the pier", X = hx + 6.5, Z = hz - 6, Dx = -1, Dz = 0, Fixed = true });
+                    starts.Add(new Start { Dock = "Head", From = "abeam, 35 off, bow at the pier", X = hx + 36.5, Z = hz, Dx = -1, Dz = 0, Fixed = true });
+                    starts.Add(new Start { Dock = "Head", From = "abeam, 20 off, bow at the pier", X = hx + 21.5, Z = hz + 1, Dx = -1, Dz = 0, Fixed = true });
+                }
+                AddShip(which, BoatType(shipwright ? "EntityShipwrightBoat" : "EntityBoat", which), (int)px + 30, (int)pz, 0, "", new string[0]);
+                if (ships.Count < 1 || starts.Count < 3) { Fail("the boat was launched and has water to start from", starts.Count + " starting points"); Finish(); return; }
+                Ship ship = ships[0];
+                ship.Locust.SetRunning(false);
+                Docking.BoatSize(ship.Boat, out double hl, out double hw);
+                Log(ship.Label + ": hull " + (2 * hl).ToString("0.0", CultureInfo.InvariantCulture) + " x " + (2 * hw).ToString("0.0", CultureInfo.InvariantCulture) + ", " + starts.Count + " comings in to try");
+                // which way the bow points is found by sailing: a short run first, so the starts can be laid bow on
+                ship.Locust.SetOrders("Head; 2");
+                ship.Locust.SetRunning(true);
+                apState = -1; apT0 = 0;
+                sapi.Event.RegisterGameTickListener(dt => Guard(() => WatchApproach(dt)), 100);
+            }
+
+            void WatchApproach(float dt)
+            {
+                if (finished) return;
+                elapsed += dt;
+                Ship s = ships[0];
+                if (s.Boat == null || !s.Boat.Alive) { Fail("the boat is still there"); Finish(); return; }
+                Pilot p = s.Locust.Pilot;
+                Track(s, dt);
+                if (apState == -1)
+                {
+                    // the warm-up: until it has berthed once (the pilot then knows the boat's bow and its keys)
+                    if (s.Arrivals.Count < 1 && elapsed < 400) return;
+                    apState = 0;
+                }
+                if (apState == 0)
+                {
+                    startIdx++;
+                    if (startIdx >= starts.Count)
+                    {
+                        Check(apFailed == 0, s.Label + ": berths from every start", apDone + " of " + starts.Count + " comings in, " + apFailed + " not berthed in 300 s");
+                        Log("approach total for " + s.Label + ": " + apDone + " comings in, " + (apSumSecs / Math.Max(1, apDone)).ToString("0", CultureInfo.InvariantCulture) + " s each on average (worst " + apWorst.ToString("0", CultureInfo.InvariantCulture) + "), " + (apSumDist / Math.Max(1, apDone)).ToString("0", CultureInfo.InvariantCulture) + " blocks sailed, " + (apSumTurn / Math.Max(1, apDone)).ToString("0", CultureInfo.InvariantCulture) + " degrees turned, " + apBacks + " time(s) backed off and " + apRetries + " round again in all");
+                        Finish();
+                        return;
+                    }
+                    Start st = starts[startIdx];
+                    Marker dock = st.Dock == "Head" ? apHead : apSide;
+                    s.Locust.SetRunning(false);
+                    p.Depart();
+                    system.Berths.Leave(s.Boat.WatchedAttributes.GetString(OffscreenFleet.IdAttr, null) ?? ("locust" + s.Locust.EntityId));
+                    s.Boat.TeleportToDouble(st.X, s.Boat.Pos.Y, st.Z);
+                    s.Boat.Pos.Motion.Set(0, 0, 0);
+                    // bow towards the middle of the harbour's water (or away from it): the yaw whose bow comes nearest
+                    double tx = harborX + 28 - st.X, tz = harborZ - st.Z, tl = Math.Sqrt(tx * tx + tz * tz);
+                    if (st.Away) { tx = -tx; tz = -tz; }
+                    if (st.Fixed) { tx = st.Dx; tz = st.Dz; tl = 1; }
+                    float bestYaw = 0; double bestDot = -2;
+                    for (int d = 0; d < 360; d += 3)
+                    {
+                        s.Boat.Pos.Yaw = d * GameMath.DEG2RAD;
+                        Vec3f v = s.Boat.Pos.GetViewVector();
+                        double dot = (-v.X * p.HeadingSign * tx - v.Z * p.HeadingSign * tz) / tl;
+                        if (dot > bestDot) { bestDot = dot; bestYaw = d * GameMath.DEG2RAD; }
+                    }
+                    s.Boat.Pos.Yaw = bestYaw;
+                    apPause = 1.5; apState = 1;
+                    return;
+                }
+                if (apState == 1)
+                {
+                    // a moment for the boat to settle where it was put, then the order
+                    apPause -= dt;
+                    if (apPause > 0) return;
+                    Start st = starts[startIdx];
+                    s.Locust.WatchedAttributes.SetInt("stopIndex", 0);
+                    s.Locust.SetOrders(st.Dock + "; 2");
+                    s.Locust.SetRunning(true);
+                    apArrivals = s.Arrivals.Count; apT0 = elapsed; apDist = 0; apTurn = 0; apStood = 0; apLast = s.Boat.Pos.XYZ;
+                    Vec3f v = s.Boat.Pos.GetViewVector(); apYaw = Math.Atan2(v.Z, v.X);
+                    apRetries -= p.Retries; apBackWas = false;
+                    apState = 2;
+                    return;
+                }
+                if (apState == 2)
+                {
+                    Start st = starts[startIdx];
+                    Vec3d now = s.Boat.Pos.XYZ;
+                    double step = Math.Sqrt((now.X - apLast.X) * (now.X - apLast.X) + (now.Z - apLast.Z) * (now.Z - apLast.Z));
+                    apDist += step; apLast = now;
+                    if (step < 0.005) apStood += dt;
+                    Vec3f v = s.Boat.Pos.GetViewVector(); double yaw = Math.Atan2(v.Z, v.X);
+                    apTurn += Math.Abs(GameMath.AngleRadDistance((float)apYaw, (float)yaw)) * 180 / Math.PI; apYaw = yaw;
+                    if (p.BackingOff && !apBackWas) apBacks++;
+                    apBackWas = p.BackingOff;
+                    bool arrived = s.Arrivals.Count > apArrivals, late = elapsed - apT0 > 300;
+                    if (!arrived && !late) return;
+                    double secs = elapsed - apT0;
+                    apRetries += p.Retries;
+                    Marker dock = st.Dock == "Head" ? apHead : apSide;
+                    double straight = Math.Sqrt((st.X - dock.X) * (st.X - dock.X) + (st.Z - dock.Z) * (st.Z - dock.Z));
+                    Log("approach " + s.Label + " to " + st.Dock + " from the " + st.From + ": " + (arrived ? "berthed in " : "NOT BERTHED after ") + secs.ToString("0", CultureInfo.InvariantCulture) + " s, " + apDist.ToString("0", CultureInfo.InvariantCulture) + " blocks sailed for " + straight.ToString("0", CultureInfo.InvariantCulture) + " in a line, turned " + apTurn.ToString("0", CultureInfo.InvariantCulture) + " degrees, " + apStood.ToString("0", CultureInfo.InvariantCulture) + " s at a stand, moved " + p.LastSnapDist.ToString("0.0", CultureInfo.InvariantCulture) + " and turned " + p.LastSnapTurn.ToString("0", CultureInfo.InvariantCulture) + " when tied, " + apBacks + " backing(s) off and " + p.Unwedged + " lift(s) to clear water so far");
+                    if (arrived) { apDone++; apSumSecs += secs; apSumTurn += apTurn; apSumDist += apDist; apWorst = Math.Max(apWorst, secs); }
+                    else apFailed++;
+                    apState = 0;
+                }
             }
 
             /// <summary>
@@ -665,7 +859,9 @@ namespace SailorLocust
                         break;
                     case 1:
                         if (outside == null) { Fail("the third boat waits off the port", "it berthed while both docks were taken"); Finish(); return; }
-                        bool holding = outside.Locust.WatchedAttributes.GetString("status", "").StartsWith("status-berth");
+                        string holdStatus = outside.Locust.WatchedAttributes.GetString("status", "");
+                        // waiting off the port: where it is, or at a waiting spot of its own (0.4.3 on)
+                        bool holding = holdStatus.StartsWith("status-berth") || holdStatus.StartsWith("status-waitarea");
                         if (!holding) { outside.BerthWaitSince = -1; return; }
                         if (outside.BerthWaitSince < 0) outside.BerthWaitSince = elapsed;
                         if (elapsed - outside.BerthWaitSince < 15) return;
@@ -697,8 +893,28 @@ namespace SailorLocust
             double phaseAt;
             int pendingStrips;
 
+            readonly Dictionary<Ship, System.IO.StreamWriter> plots = new Dictionary<Ship, System.IO.StreamWriter>();
+
+            /// <summary>Where each boat is and what it is at, four times a second, for a drawing of the test (SAILORLOCUST_SELFTEST_TRACE).</summary>
+            void Plot(Ship s)
+            {
+                string dir = Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_TRACE");
+                if (string.IsNullOrEmpty(dir) || s.Boat == null || !s.Boat.Alive) return;
+                if (!plots.TryGetValue(s, out var w))
+                {
+                    w = new System.IO.StreamWriter(System.IO.Path.Combine(dir, "track-" + s.Label.Replace(' ', '-') + ".csv")) { AutoFlush = true };
+                    Docking.BoatSize(s.Boat, out double hl, out double hw);
+                    w.WriteLine("t,x,z,vx,vz,sign,status,phase,backoff,helm,hl=" + hl.ToString("0.0", CultureInfo.InvariantCulture) + ",hw=" + hw.ToString("0.0", CultureInfo.InvariantCulture));
+                    plots[s] = w;
+                }
+                Vec3f v = s.Boat.Pos.GetViewVector();
+                Pilot p = s.Locust?.Pilot;
+                w.WriteLine(string.Join(",", elapsed.ToString("0.00", CultureInfo.InvariantCulture), s.Boat.Pos.X.ToString("0.00", CultureInfo.InvariantCulture), s.Boat.Pos.Z.ToString("0.00", CultureInfo.InvariantCulture), v.X.ToString("0.000", CultureInfo.InvariantCulture), v.Z.ToString("0.000", CultureInfo.InvariantCulture), p?.HeadingSign ?? 1, s.Locust.WatchedAttributes.GetString("status", "").Replace(',', ' '), p?.BerthPhase ?? -1, p != null && p.BackingOff ? 1 : 0, (p?.Helm ?? 0).ToString("0.00", CultureInfo.InvariantCulture)));
+            }
+
             void Track(Ship s, float dt)
             {
+                Plot(s);
                 if (s.Boat == null || !s.Boat.Alive) return;
                 Vec3d now = s.Boat.Pos.XYZ;
                 s.Travelled += Math.Sqrt((now.X - s.Last.X) * (now.X - s.Last.X) + (now.Z - s.Last.Z) * (now.Z - s.Last.Z));
@@ -809,6 +1025,7 @@ namespace SailorLocust
                 foreach (Ship s in ships)
                 {
                     if (s.Boat == null || !s.Boat.Alive) { if (!s.Done) { s.Done = true; s.DoneAt = elapsed; Fail(s.Label + ": the boat is still there"); } continue; }
+                    Plot(s);
                     Vec3d now = s.Boat.Pos.XYZ;
                     double moved = Math.Sqrt((now.X - s.Last.X) * (now.X - s.Last.X) + (now.Z - s.Last.Z) * (now.Z - s.Last.Z));
                     s.Travelled += moved; s.Last = now;
@@ -870,9 +1087,24 @@ namespace SailorLocust
                         Check(s.WorstSnap < 2.5 && s.WorstTurn < 30, s.Label + ": comes in alongside on its own (the mooring is a small last pull)", "at worst moved " + s.WorstSnap.ToString("0.0", CultureInfo.InvariantCulture) + " blocks and turned " + s.WorstTurn.ToString("0", CultureInfo.InvariantCulture) + " degrees when tied");
                     }
                     if (s.SailChanges > 0) Check(s.SailChanges <= 6 + 8 * Math.Max(1, s.Arrivals.Count), s.Label + ": does not fuss with the sail", s.SailChanges + " change(s) of sail over " + s.Arrivals.Count + " arrival(s) and " + (int)s.Travelled + " blocks");
+                    HelmReport(s);
                     Check(s.CollidedSeconds < 15, s.Label + ": keeps off the land", s.CollidedSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s pushed against something solid, backed off " + s.MaxStuck + " time(s) at most in a row");
                 }
                 Finish();
+            }
+
+            /// <summary>How steady the helm was: turning of the bow and of the point aimed at for each 100 blocks, and changes of key.</summary>
+            void HelmReport(Ship s)
+            {
+                Pilot p = s.Locust?.Pilot;
+                if (p == null) return;
+                string[] names = { "open water", "near its stops" };
+                for (int w = 0; w < 2; w++)
+                {
+                    if (p.HelmBlocks[w] < 20) continue;
+                    double per = 100 / p.HelmBlocks[w], min = 60 / Math.Max(1, p.HelmSeconds[w]);
+                    Log("helm of " + s.Label + ", " + names[w] + ": " + (int)p.HelmBlocks[w] + " blocks in " + (int)p.HelmSeconds[w] + " s; bow turned " + (p.HelmYaw[w] * per).ToString("0", CultureInfo.InvariantCulture) + " degrees per 100 blocks, the point aimed at swung " + (p.HelmAim[w] * per).ToString("0", CultureInfo.InvariantCulture) + "; " + (p.HelmChanges[w] * min).ToString("0.0", CultureInfo.InvariantCulture) + " changes of key a minute, " + (p.HelmFlips[w] * min).ToString("0.0", CultureInfo.InvariantCulture) + " of them from one side to the other");
+                }
             }
 
             /// <summary>The sea routes for maps: the stretches of the orders, their ways, and the filter by what a player knows.</summary>

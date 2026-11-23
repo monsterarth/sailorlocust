@@ -55,10 +55,10 @@ never leaves the world. `OffscreenSailing: false` in the config turns this off (
 | `EnableRecipes` | `true` | `false` removes the three grid recipes |
 | `OceanThreshold` | `40` | ocean map value from which a point counts as sea for the long route |
 | `ArrivalRadius` | `7` | blocks from a dock at which the boat has arrived |
-| `BuoyPassRadius` | `9` | blocks from a buoy at which it is passed |
+| `BuoyPassRadius` | `24` | blocks from a buoy of the route at which it is passed (a buoy is a mark to sail by; a port's own buoys are passed at 9 at most) |
 | `DefaultWaitSeconds` | `60` | wait at a dock when the orders give none |
 | `CruiseSail` | `2` | sail on open water (0 furled, 1 half, 2 full) |
-| `OwnerOnly` | `false` | only who placed a locust may change its orders or take it back |
+| `OwnerOnly` | `true` | only who placed a locust (or a server admin) may change its orders, stop it or take it back; anyone may ride |
 | `OffscreenSailing` | `true` | sail on by time while nobody is near |
 | `BerthAskDistance` | `96` | blocks from a port at which a boat asks for a berth |
 | `HideUnseen` | `true` | a boat with no player within `UnseenDistance` leaves the world and sails on by time |

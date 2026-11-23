@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
 using Vintagestory.API.Server;
 using Vintagestory.ServerMods;
@@ -34,15 +35,31 @@ namespace SailorLocust
             if (gen != null || tried) return;
             try
             {
+                MapLayerBase source = null; int size = 0; string from = null;
                 GenMaps maps = sapi.ModLoader.GetModSystem<GenMaps>();
-                if (maps == null || maps.oceanGen == null || maps.noiseSizeOcean <= 0) return;   // world generation not started yet: asked again later
+                if (maps != null && maps.oceanGen != null && maps.noiseSizeOcean > 0) { source = maps.oceanGen; size = maps.noiseSizeOcean; }
+                else
+                {
+                    // a mod that generates the world its own way (Watersheds) leaves the game's generator empty and
+                    // keeps its own, under the same names: that one is read
+                    foreach (ModSystem other in sapi.ModLoader.Systems)
+                    {
+                        if (other is GenMaps) continue;
+                        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+                        if (!(other.GetType().GetField("oceanGen", flags)?.GetValue(other) is MapLayerBase theirs)) continue;
+                        if (!(other.GetType().GetField("noiseSizeOcean", flags)?.GetValue(other) is int theirSize) || theirSize <= 0) continue;
+                        source = theirs; size = theirSize; from = other.GetType().Name;
+                        break;
+                    }
+                }
+                if (source == null) return;   // world generation not started yet: asked again later
                 tried = true;
                 // a copy of its own: the generator keeps a working state and world generation runs on another thread
-                gen = (MapLayerBase)DeepClone(maps.oceanGen, new Dictionary<object, object>(new RefComparer()), 0);
-                Cell = sapi.WorldManager.RegionSize / maps.noiseSizeOcean;
+                gen = (MapLayerBase)DeepClone(source, new Dictionary<object, object>(new RefComparer()), 0);
+                Cell = sapi.WorldManager.RegionSize / size;
                 CellsX = sapi.WorldManager.MapSizeX / Cell;
                 CellsZ = sapi.WorldManager.MapSizeZ / Cell;
-                sapi.Logger.Notification("[sailorlocust] ocean map ready: " + CellsX + " x " + CellsZ + " values, one for each " + Cell + " blocks");
+                sapi.Logger.Notification("[sailorlocust] ocean map ready: " + CellsX + " x " + CellsZ + " values, one for each " + Cell + " blocks" + (from != null ? " (from " + from + ")" : ""));
             }
             catch (Exception e)
             {
