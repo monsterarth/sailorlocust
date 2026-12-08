@@ -144,6 +144,8 @@ namespace SailorLocust
         double statusIn;
         bool sailSetByUs;
         double waitLocal = -1;
+        /// <summary>Whether the line's spacing was asked about for this stay at a dock (once, near its end).</summary>
+        bool spacingAsked;
         int edgeWaits;
         bool wokeBoat;
 
@@ -263,6 +265,9 @@ namespace SailorLocust
             else if (sails && sail > 0) throttle = 0.75 * sail;
             else if (forward) throttle = sails ? 0.3 : 1.0;
             if (gentle && throttle > 0) throttle = sails ? 0.3 : 0.5;
+            // out at sea the locust drives as a player at the helm would: in the game's own boat a player's paddling is
+            // twice the 1 of this throttle, and each step of sail twice the 0.75 (Shipwright's boats the same)
+            if (throttle > 0 && !gentle) throttle *= seaBoost;
             // under sail counts as going forward too, for the measure of the boat's speed
             forwardHeld = throttle > 0;
             if (throttle != throttleNow) { throttleNow = throttle; throttleFor = 0; }
@@ -272,6 +277,7 @@ namespace SailorLocust
         /// <summary>Hands off: no key held, the sail it set taken in.</summary>
         public void Release(Entity boat)
         {
+            seaBoost = 1;
             Keys(false, false, false, false);
             if (boat != null && sailSetByUs) SetSail(boat, 0);
             havePrev = false;
@@ -850,6 +856,24 @@ namespace SailorLocust
                 if (waitLocal < 0) waitLocal = WaitLeft;
                 double before = waitLocal;
                 waitLocal -= dt;
+                SailorConfig bellCfg = SailorLocustSystem.Config;
+                // keeping the boats of the line apart: decided before the bell, so the bell still rings just before it leaves
+                if (marker.Dock && !spacingAsked && waitLocal <= Math.Max(0, bellCfg.BellSecondsBefore) + 0.5)
+                {
+                    spacingAsked = true;
+                    double extra = system.Watch?.ExtraHold(locust.WatchedAttributes.GetString("orders", ""), stop.Name, CruiseSpeed > 0.5 ? CruiseSpeed : 2.5, Math.Max(0, waitLocal)) ?? 0;
+                    if (extra > 0)
+                    {
+                        waitLocal += extra; before = waitLocal; WaitLeft = waitLocal;
+                        SetStatus("status-spacing", marker.Name, (int)Math.Ceiling(extra));
+                    }
+                }
+                // the ship's bell at the dock, some seconds before it leaves: the call to board
+                if (marker.Dock && bellCfg.BellSecondsBefore > 0 && before > bellCfg.BellSecondsBefore && waitLocal <= bellCfg.BellSecondsBefore && !string.IsNullOrWhiteSpace(bellCfg.BellSound))
+                {
+                    try { sapi.World.PlaySoundAt(new AssetLocation(bellCfg.BellSound.Trim()), boat, null, false, bellCfg.BellRange, 1f); }
+                    catch (Exception e) { sapi.Logger.Warning("[sailorlocust] the bell could not ring: " + e.Message); }
+                }
                 if (waitLocal <= 0 && moored && dockingFor != null && !LeaveTurn(boat, marker))
                 {
                     // the time is up but the water of the berth is not free: it stays tied until its turn
@@ -889,6 +913,8 @@ namespace SailorLocust
                         }
                     }
                     Marker way = system.Markers.FindRole(marker.Name, Marker.RoleExit, boat.Pos.X, boat.Pos.Z);
+                    system.Watch?.RecordLeave(locust.WatchedAttributes.GetString("orders", ""), stop.Name);
+                    spacingAsked = false;
                     Waiting = false; WaitLeft = 0; waitLocal = -1; Advance();
                     exitVia = way;
                 }
@@ -1088,6 +1114,10 @@ namespace SailorLocust
 
             // the other boats near: one with the way ahead is waited for; the berth is not entered while another's hull is on it
             List<Hull> others = OtherHulls(boat, 48);
+            // open-sea pace off at once near another boat or a berth (a dock is made for from the last mark before it on:
+            // near it means past the point out along the pier, or within the distance at which a berth is asked for)
+            bool nearBerth = dockingFor != null && (berthPhase > 0 || dist <= Math.Max(96, cfg.BerthAskDistance));
+            if (others.Count > 0 || nearBerth || gentle) seaBoost = 1;
             if (berthed && berthPhase >= 1 && BerthTaken(others, hl, hw))
             {
                 // a boat lying there for good (a player's) is not waited for past a minute and a half
@@ -1304,6 +1334,18 @@ namespace SailorLocust
             // goes on: under way it is carried past the point it makes for and off the line in (a drakkar takes 16 s to
             // a quarter turn). A boat that turns fast is round before it has gone two blocks, and goes as it did
             if (forward && dockingFor != null && berthPhase <= 1 && dist < hl + 25 && absAngle / TurnRate(boat) * OarSpeed(boat) > 0.35 * Math.Max(dist, 6)) forward = false;
+            // open sea: no berth near, no boat within 48 blocks, clear water round it, its next mark far off and the bow on
+            // the way, under its cruising sail (or oars). There it goes as hard as a player would (OpenSeaBoost), working up
+            // to it over some seconds; anything else brings it back to the slower pace within a second
+            bool openSea = !nearBerth && !gentle && others.Count == 0 && dist > 60 && ownClear >= soft && absAngle < 0.45
+                && (sails ? boat.WatchedAttributes.GetInt("sailPosition") >= GameMath.Clamp(cfg.CruiseSail, 1, 2) : forward);
+            // and no faster than it can still come round within 24 blocks, well inside the 40 it sees (LocalNav.R): a hull
+            // that turns slowly for its speed (Shipwright's catboat, 8.6 degrees a second at near 7 blocks a second) is
+            // already past that and keeps the pace it had
+            double baseSpeed = (unitSpeed > 0 ? unitSpeed : 2.5) * (sails ? 0.75 * boat.WatchedAttributes.GetInt("sailPosition") : 1.0);
+            double turnCap = baseSpeed > 0.1 ? TurnRate(boat) * 24 / baseSpeed : 1;
+            double boostTo = openSea ? GameMath.Clamp(Math.Min(cfg.OpenSeaBoost, turnCap), 1, 3) : 1;
+            seaBoost = boostTo > seaBoost ? Math.Min(boostTo, seaBoost + dt * 0.25) : Math.Max(boostTo, seaBoost - dt);
             Steer(forward, turn, dt);
             NoteHelm(boat, dt, dist > 40 ? 0 : 1, Math.Atan2(fz, fx), Math.Atan2(az, ax), helm > 0.5 ? 1 : helm < -0.5 ? -1 : 0);
 
@@ -1318,6 +1360,8 @@ namespace SailorLocust
 
         int sternFirst, bowSure; long bowOf;
         double throttleNow, throttleFor, unitSpeed;
+        /// <summary>How much harder than the slow pace it drives now: 1, up to OpenSeaBoost out at sea.</summary>
+        double seaBoost = 1;
 
         /// <summary>Radians a second this boat turns with the helm hard over.</summary>
         double TurnRate(Entity boat) { return BoatDrive.For(boat)?.TurnRate(boat) ?? 0.5; }
@@ -1420,6 +1464,7 @@ namespace SailorLocust
         void Stuck(Entity boat, Marker marker)
         {
             StuckCount++;
+            seaBoost = 1;
             backoffLeft = 3.5;
             backoffSide = -backoffSide;
             progressTimer = 0;
@@ -1650,7 +1695,7 @@ namespace SailorLocust
         /// </summary>
         Marker OwnWaitSpot(Entity boat, Marker dock, string ship)
         {
-            if (waitSpot != null && string.Equals(waitSpot.Name, dock.Name, StringComparison.OrdinalIgnoreCase)) return waitSpot;
+            if (waitSpot != null && MarkerRegistry.SamePort(waitSpot.Name, dock.Name)) return waitSpot;
             LocalNav nav = system.SharedNav;
             double baseAngle = Math.Atan2(boat.Pos.Z - dock.Z - 0.5, boat.Pos.X - dock.X - 0.5);
             int slot = Math.Abs((ship ?? "").GetHashCode()) % 7;
@@ -1679,7 +1724,7 @@ namespace SailorLocust
 
         bool NearWaitArea(string port, double x, double z)
         {
-            if (waitSpot != null && string.Equals(waitSpot.Name, port, StringComparison.OrdinalIgnoreCase) && Sq(waitSpot.X + 0.5 - x) + Sq(waitSpot.Z + 0.5 - z) <= 30 * 30) return true;
+            if (waitSpot != null && MarkerRegistry.SamePort(waitSpot.Name, port) && Sq(waitSpot.X + 0.5 - x) + Sq(waitSpot.Z + 0.5 - z) <= 30 * 30) return true;
             Marker area = system.Markers.FindRole(port, Marker.RoleWait, x, z);
             return area != null && Sq(area.X + 0.5 - x) + Sq(area.Z + 0.5 - z) <= 30 * 30;
         }

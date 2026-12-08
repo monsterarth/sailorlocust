@@ -50,7 +50,9 @@ namespace SailorLocust
     {
         public const string IdAttr = "sailorShipId", GenAttr = "sailorShipGen";
         const string SaveKey = "sailorlocust-fleet";
-        const double SpeedFactor = 0.85;
+        public const double SpeedFactor = 0.85;
+        /// <summary>Ships whose stay at the dock they lie at has been weighed against the spacing of their line.</summary>
+        readonly HashSet<string> spacingAsked = new HashSet<string>();
 
         readonly SailorLocustSystem system;
         ICoreServerAPI sapi;
@@ -272,7 +274,18 @@ namespace SailorLocust
             {
                 ship.WaitLeft -= dt;
                 ship.Status = "at " + marker.Name;
-                if (ship.WaitLeft <= 0) { ship.Waiting = false; ship.WaitLeft = 0; Next(ship); }
+                // keeping the boats of the line apart: once, as the wait ends
+                if (ship.WaitLeft <= 0 && marker.Dock && spacingAsked.Add(ship.ShipId))
+                {
+                    double extra = system.Watch?.ExtraHold(ship.OrdersText, stop.Name, ship.Speed * SpeedFactor, 0) ?? 0;
+                    if (extra > 0) { ship.WaitLeft = extra; ship.Status = "holding at " + marker.Name + " to keep its line spaced"; return; }
+                }
+                if (ship.WaitLeft <= 0)
+                {
+                    spacingAsked.Remove(ship.ShipId);
+                    if (marker.Dock) system.Watch?.RecordLeave(ship.OrdersText, stop.Name);
+                    ship.Waiting = false; ship.WaitLeft = 0; Next(ship);
+                }
                 return;
             }
             double tx = marker.X + 0.5, tz = marker.Z + 0.5;

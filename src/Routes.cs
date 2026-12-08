@@ -74,7 +74,8 @@ namespace SailorLocust
 
         public void Start()
         {
-            channel = sapi.Network.RegisterChannel(Channel).RegisterMessageType<RoutesPacket>().RegisterMessageType<FleetPacket>();
+            channel = sapi.Network.RegisterChannel(Channel).RegisterMessageType<RoutesPacket>().RegisterMessageType<FleetPacket>().RegisterMessageType<FleetAdminPacket>()
+                .SetMessageHandler<FleetAdminPacket>((player, packet) => system.Watch?.HandleAdmin(player, packet));
             sapi.Event.PlayerNowPlaying += player => { LoadKnown(player); sent.Remove(player.PlayerUID); };
             sapi.Event.PlayerDisconnect += player => { SaveKnown(player); known.Remove(player.PlayerUID); sent.Remove(player.PlayerUID); };
             sapi.Event.RegisterGameTickListener(Tick, 3000, 1500);
@@ -82,9 +83,13 @@ namespace SailorLocust
 
         public IServerNetworkChannel Net { get { return channel; } }
 
+        /// <summary>The player's end of the channel: the fleet sheet sends an admin's requests by it.</summary>
+        public static IClientNetworkChannel ClientNet;
+
         public static void StartClient(ICoreClientAPI capi)
         {
-            capi.Network.RegisterChannel(Channel).RegisterMessageType<RoutesPacket>().RegisterMessageType<FleetPacket>()
+            ClientNet = capi.Network.RegisterChannel(Channel).RegisterMessageType<RoutesPacket>().RegisterMessageType<FleetPacket>().RegisterMessageType<FleetAdminPacket>();
+            ClientNet
                 .SetMessageHandler<FleetPacket>(packet => FleetMapLayer.Latest = packet)
                 .SetMessageHandler<RoutesPacket>(packet =>
             {

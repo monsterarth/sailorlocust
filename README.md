@@ -17,6 +17,9 @@ a clear way in; a dock can be kept for small boats only. Coming in or leaving, a
 the others wait their turn. A long boat comes in along the pier and is tied up alongside; it leaves astern along the pier
 when it has no room to turn.
 
+A dock named `Port / berth` (for example `Capital / West`) is one berth of that port: a stop `Capital / West` goes to
+that dock only (so a sign on it can say where its boats go), while a stop `Capital` takes any free berth of the port.
+
 A buoy named after a port can be given a role in its sheet: waiting area (blue beacon), way out (green), way in (yellow,
 passed by every boat bound for the port).
 
@@ -58,15 +61,39 @@ never leaves the world. `OffscreenSailing: false` in the config turns this off (
 | `BuoyPassRadius` | `24` | blocks from a buoy of the route at which it is passed (a buoy is a mark to sail by; a port's own buoys are passed at 9 at most) |
 | `DefaultWaitSeconds` | `60` | wait at a dock when the orders give none |
 | `CruiseSail` | `2` | sail on open water (0 furled, 1 half, 2 full) |
+| `OpenSeaBoost` | `2` | on open water (more than 96 blocks from the berth it makes for, no other boat within 48 blocks, the next mark over 60 blocks off) the boat is driven this many times harder: `2` is what a player at the helm gets from the same sail or oars, `1` keeps the slower pace everywhere; ports, docks and buoys always go at the slower pace (at most `3`, and never faster than the boat can still come round within 24 blocks, so Shipwright's fast, wide-turning hulls keep the pace they had) |
 | `OwnerOnly` | `true` | only who placed a locust (or a server admin) may change its orders, stop it or take it back; anyone may ride |
 | `OffscreenSailing` | `true` | sail on by time while nobody is near |
 | `BerthAskDistance` | `96` | blocks from a port at which a boat asks for a berth |
 | `HideUnseen` | `true` | a boat with no player within `UnseenDistance` leaves the world and sails on by time |
 | `UnseenDistance` | `160` | blocks; it comes back on the water when a player comes within this minus 40 |
 | `Debug` | `false` | logs the pilot's decisions |
+| `BellSecondsBefore` | `10` | seconds before a boat leaves a dock at which its bell rings (0: no bell) |
+| `BellSound` | `game:sounds/effect/deepbell` | the bell's sound; any sound asset the server and the players have (empty: no bell) |
+| `BellRange` | `48` | blocks around the boat at which the bell is heard |
 
-Staff commands (privilege `controlserver`): `/sailor list`, `/sailor fleet`, `/sailor route <from> <to>`. Staff also
-see every boat under orders on the world map (layer "Sailor Locust: boats").
+Staff commands (privilege `controlserver`):
+
+- `/sailor list`: the docks and buoys of the world, numbered.
+- `/sailor fleet`: every boat under orders, where it is and where it goes.
+- `/sailor route <from> to <to>`: works out the long route between two docks or buoys (names, spaces allowed, or numbers
+  from the list).
+- `/sailor tp <number or name>`: takes you to a dock or buoy.
+- `/sailor remove <number or name>`: takes one dock or buoy out of the world (its chunk is loaded first if need be).
+- `/sailor removebuoys`: says how many buoys there are; `/sailor removebuoys confirm` takes them all out (docks stay).
+- `/sailor orders <stops>`: gives orders to the locust of the boat you sit in, look at or stand by (14 blocks): stops
+  split by `|`, a wait after `;`, e.g. `/sailor orders Capital; 60 | South Junction | Goodharbour Port; 60 | South Junction`.
+  Unknown names are refused.
+- `/sailor copyorders` and `/sailor pasteorders`: copy one locust's orders and give them to another.
+- `/sailor start` and `/sailor stop`: set sail or drop anchor, for that same locust.
+
+The fleet sheet (Shift+O, or `.sailorfleet` in the chat), for staff: every boat with a locust at the helm, on the water
+or out of sight, a page at a time; choose one to see where it is and where it goes, change its orders on one line
+(stops split by `|`, a wait after `;`), set sail, drop anchor, or go to it. A boat out of sight takes new orders where it
+is.
+
+A route takes 24 stops at most; the orders sheet shows how many it has. Staff also see every boat under orders on the
+world map (layer "Sailor Locust: boats").
 
 ## Credits
 

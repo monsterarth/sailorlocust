@@ -47,7 +47,7 @@ namespace SailorLocust
     /// </summary>
     public class GuiDialogSailingOrders : GuiDialog
     {
-        const int MaxStops = 12;
+        public const int MaxStops = 24;
         /// <summary>The sheet that is open, so the key that opens it also closes it, and the map knows whom to add a stop to.</summary>
         public static GuiDialogSailingOrders Current;
 
@@ -104,12 +104,15 @@ namespace SailorLocust
             if (first >= stops.Count) first = Math.Max(0, (stops.Count - 1) / PageRows * PageRows);
             bool paged = stops.Count > PageRows;
             ElementBounds routeTitle = at(10, top + 8, paged ? L - 110 : L - 20, 22);
-            build.Add(c => c.AddStaticText(SailorLocustSystem.T("sheet-stops"), small, routeTitle));
+            // how many stops the route has against the most it takes, so the limit is seen before it is reached
+            string routeText = SailorLocustSystem.T("sheet-stops", stops.Count, MaxStops);
+            build.Add(c => c.AddStaticText(routeText, small, routeTitle));
             if (paged)
             {
+                // plain < and >: the game's font has no glyph for the triangles pointing left and right
                 ElementBounds prev = at(L - 96, top + 4, 40, 26), next = at(L - 52, top + 4, 40, 26);
-                build.Add(c => c.AddSmallButton("◀", () => Page(-1), prev));
-                build.Add(c => c.AddSmallButton("▶", () => Page(1), next));
+                build.Add(c => c.AddSmallButton("<", () => Page(-1), prev));
+                build.Add(c => c.AddSmallButton(">", () => Page(1), next));
             }
             double y = top + 36;
             if (stops.Count == 0)
@@ -383,9 +386,9 @@ namespace SailorLocust
             if (pages > 1)
             {
                 ElementBounds prev = at(0, y, 50, 26), pageText = at(60, y + 4, W - 120, 22), next = at(W - 50, y, 50, 26);
-                build.Add(c => c.AddSmallButton("◀", () => { page--; SingleComposer?.Dispose(); Compose(); return true; }, prev));
+                build.Add(c => c.AddSmallButton("<", () => { page--; SingleComposer?.Dispose(); Compose(); return true; }, prev));
                 build.Add(c => c.AddStaticText(SailorLocustSystem.T("add-page", page + 1, pages, list.Count), CairoFont.WhiteDetailText(), pageText));
-                build.Add(c => c.AddSmallButton("▶", () => { page++; SingleComposer?.Dispose(); Compose(); return true; }, next));
+                build.Add(c => c.AddSmallButton(">", () => { page++; SingleComposer?.Dispose(); Compose(); return true; }, next));
                 y += 32;
             }
             y += 6;
