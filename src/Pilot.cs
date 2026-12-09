@@ -732,7 +732,7 @@ namespace SailorLocust
 
         void Advance()
         {
-            moored = false; dockingFor = null; gentle = false;
+            moored = false; dockingFor = null; gentle = false; sentToWaitFor = null;
             if (Stops.Count > 0) StopIndex = (StopIndex + 1) % Stops.Count;
             Route = null; path = null; StuckCount = 0; progressTimer = 0; progressFrom = null;
         }
@@ -790,7 +790,7 @@ namespace SailorLocust
                     else { Berths.Lane r = BerthRect(mine, boat); if (r != null) system.Berths.SetBerth(ship, r, Waiting ? null : BerthApproach(mine, boat, r)); }
                 }
                 else if (Waiting) system.Berths.Keep(marker, ship);
-                else if (Math.Sqrt(Sq(marker.X + 0.5 - bx) + Sq(marker.Z + 0.5 - bz)) <= SailorLocustSystem.Config.BerthAskDistance || NearWaitArea(stop.Name, bx, bz))
+                else if (Math.Sqrt(Sq(marker.X + 0.5 - bx) + Sq(marker.Z + 0.5 - bz)) <= SailorLocustSystem.Config.BerthAskDistance || NearWaitArea(stop.Name, bx, bz) || sentToWaitFor == StopIndex + "|" + stop.Name)
                 {
                     // no berth of the port takes a boat this size: it says so, and after a while goes on to its next stop
                     if (docks.TrueForAll(d => !Fits(d, boat)))
@@ -813,6 +813,10 @@ namespace SailorLocust
                         // to the waiting area of the port when it has one; else it stops where it is, rather than run on
                         // into the port under its own way
                         Marker area = system.Markers.FindRole(stop.Name, Marker.RoleWait, bx, bz) ?? OwnWaitSpot(boat, marker, ship);
+                        // sent to wait, it goes on asking all the way to the waiting area, however far off the port that
+                        // lies: a boat that asked only near the dock turned back for it as soon as it was out of that
+                        // distance, was sent off again, and so went to and fro off the port and never reached the area
+                        sentToWaitFor = StopIndex + "|" + stop.Name;
                         if (area != null) { marker = area; viaKind = Marker.RoleWait; }
                         else
                         {
@@ -822,7 +826,7 @@ namespace SailorLocust
                             return;
                         }
                     }
-                    else { marker = berth; waitSpot = null; }
+                    else { marker = berth; waitSpot = null; sentToWaitFor = null; }
                 }
                 // a berth of its own, but the water of it is worked in by another boat: to the waiting area meanwhile
                 if (marker.Dock && !Waiting && dockingFor == marker && berthPhase >= 1)
@@ -1685,6 +1689,8 @@ namespace SailorLocust
         /// <summary>The way out of the port it is leaving, passed before it sails on; and what the marker of this tick is (0 the stop itself).</summary>
         Marker exitVia; int viaKind;
         string entryPassedFor;
+        /// <summary>The stop it was given no berth at and sent to wait for (index and name), until it has a berth there or sails on.</summary>
+        string sentToWaitFor;
 
         Marker waitSpot;
 

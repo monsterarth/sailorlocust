@@ -81,7 +81,7 @@ namespace SailorLocust
             int passed, failed;
             bool finished;
             Marker alpha, bravo, mid;
-            readonly bool offscreen = Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_MODE") == "offscreen"; readonly bool berths = Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_MODE") == "berths"; readonly bool docking = Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_MODE") == "docking"; readonly bool port = Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_MODE") == "port" || Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_MODE") == "portbuoys"; readonly bool portBuoys = Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_MODE") == "portbuoys"; Marker capital, waitArea, wayOut; int harborX, harborZ; Marker bravo2; int midX, midZ;
+            readonly bool offscreen = Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_MODE") == "offscreen"; readonly bool berths = Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_MODE") == "berths"; readonly bool docking = Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_MODE") == "docking"; readonly bool port = Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_MODE") == "port" || Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_MODE") == "portbuoys" || Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_MODE") == "portfar"; readonly bool portBuoys = Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_MODE") == "portbuoys" || Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_MODE") == "portfar"; readonly bool portFar = Environment.GetEnvironmentVariable("SAILORLOCUST_SELFTEST_MODE") == "portfar"; Marker capital, waitArea, wayOut; int harborX, harborZ; Marker bravo2; int midX, midZ;
 
             public Runner(SailorLocustSystem system) { this.system = system; sapi = system.sapi; }
 
@@ -634,7 +634,7 @@ namespace SailorLocust
                 }
                 capital = PlaceDock("Capital", x0 + 30, waterY + 2, z0 + 12, 2);                       // middle head, looking east
                 // the other two heads are berths of the same port: three boats can lie at Capital at once
-                if (PlaceDock("Capital", x0 + 30, waterY + 2, z0, 2) == null || PlaceDock("Capital", x0 + 30, waterY + 2, z0 + 24, 2) == null) { Fail("the port was built", "no second and third berth at Capital"); Finish(); return; }
+                if (!portFar && (PlaceDock("Capital", x0 + 30, waterY + 2, z0, 2) == null || PlaceDock("Capital", x0 + 30, waterY + 2, z0 + 24, 2) == null)) { Fail("the port was built", "no second and third berth at Capital"); Finish(); return; }
                 // and one on the side of the north pier, looking into the slip between it and the middle one: in through
                 // the gap of 5 blocks between the two heads, bow first, and out astern
                 Marker slip = PlaceDock("Slip", x0 + 14, waterY + 2, z0 + 1, 0);
@@ -646,6 +646,19 @@ namespace SailorLocust
                 {
                     // the port's own buoys: a waiting area off to one side, and a way out to the other
                     waitArea = PlaceRole("Capital", Marker.RoleWait, x0 + 60, z0 + 50);
+                    if (portFar)
+                    {
+                        // a waiting area far off the port, as on a server (some 200 blocks from the dock, well past the
+                        // distance a boat asks for its berth at): one berth for four boats, so they queue in it
+                        if (waitArea != null) { sapi.World.BlockAccessor.SetBlock(0, new BlockPos(waitArea.X, waitArea.Y, waitArea.Z, 0)); system.Markers.Remove(new BlockPos(waitArea.X, waitArea.Y, waitArea.Z, 0)); waitArea = null; }
+                        foreach (int[] d in new[] { new[] { 150, 150 }, new[] { 150, -150 }, new[] { 210, 0 }, new[] { 0, 210 }, new[] { 0, -210 } })
+                        {
+                            waitArea = PlaceRole("Capital", Marker.RoleWait, capital.X + d[0], capital.Z + d[1]);
+                            if (waitArea != null && Math.Sqrt((waitArea.X - capital.X) * (double)(waitArea.X - capital.X) + (waitArea.Z - capital.Z) * (double)(waitArea.Z - capital.Z)) > 150) break;
+                            waitArea = null;
+                        }
+                        if (waitArea != null) Log("waiting area far off: " + (waitArea.X - capital.X) + "," + (waitArea.Z - capital.Z) + " from the dock");
+                    }
                     wayOut = PlaceRole("Capital", Marker.RoleExit, x0 + 60, z0 - 30);
                     if (waitArea == null || wayOut == null) { Fail("the port was built", "no buoys of the port"); Finish(); return; }
                     Check(system.Markers.Find("Capital", waitArea.X, waitArea.Z)?.Dock == true, "a stop named after the port is its docks, not its buoys");
@@ -664,10 +677,19 @@ namespace SailorLocust
                         s.ApproachNow = 0;
                     }
                 };
+                if (portFar)
+                {
+                    AddShip("vanilla sailboat A", BoatType("EntityBoat", "sailed"), fx, fz, 14, "Capital; 45\nFar", new[] { "Capital", "Capital" });
+                    AddShip("vanilla sailboat B", BoatType("EntityBoat", "sailed"), fx, fz, -14, "Capital; 45\nFar", new[] { "Capital", "Capital" });
+                    AddShip("vanilla sailboat C", BoatType("EntityBoat", "sailed"), fx, fz, 28, "Capital; 45\nFar", new[] { "Capital", "Capital" });
+                    AddShip("Shipwright catboat", BoatType("EntityShipwrightBoat", "catboat"), fx, fz, -28, "Capital; 45\nFar", new[] { "Capital", "Capital" });
+                }
+                else {
                 AddShip("Shipwright drakkar A", BoatType("EntityShipwrightBoat", "drakkar"), fx, fz, 14, "Capital; 15\nFar\nSlip; 15\nFar", new[] { "Capital", "Slip", "Capital" });
                 AddShip("vanilla sailboat", BoatType("EntityBoat", "sailed"), fx, fz, -14, "Capital; 15\nFar", new[] { "Capital", "Capital", "Capital" });
                 AddShip("Shipwright drakkar B", BoatType("EntityShipwrightBoat", "drakkar"), fx, fz, 28, "Slip; 15\nFar\nCapital; 15\nFar", new[] { "Slip", "Capital", "Slip" });
                 AddShip("Shipwright catboat", BoatType("EntityShipwrightBoat", "catboat"), fx, fz, -28, "Capital; 15\nFar", new[] { "Capital", "Capital", "Capital" });
+                }
                 if (ships.Count < 4) { Fail("the boats were launched"); Finish(); return; }
                 foreach (Ship s in ships) { Docking.BoatSize(s.Boat, out double hl, out double hw); Log(s.Label + ": hull " + (2 * hl).ToString("0.0", CultureInfo.InvariantCulture) + " x " + (2 * hw).ToString("0.0", CultureInfo.InvariantCulture)); }
                 sapi.Event.RegisterGameTickListener(dt => Guard(() => WatchPort(dt)), 250);
@@ -729,7 +751,7 @@ namespace SailorLocust
                     if (dx * dx + dz * dz < 50 * 50 && status.StartsWith("status-sailing|") && !status.StartsWith("status-sailing|Far")) s.ApproachNow += dt;
                     foreach (Ship o in ships) if (o != s && o.Boat != null && o.Boat.Alive && HullsTouch(s.Boat, o.Boat)) s.Contact += dt;
                     // stuck: not tied up at a dock and not 3 blocks from where it was, for how long (waiting off the port counts too: a jammed port is the worst outcome)
-                    if (status.StartsWith("status-waiting") || status.StartsWith("status-waitturn")) { s.StillFor = 0; s.StillFrom = null; }
+                    if (status.StartsWith("status-waiting") || status.StartsWith("status-waitturn") || (portFar && status.StartsWith("status-waitarea"))) { s.StillFor = 0; s.StillFrom = null; }
                     else
                     {
                         if (s.StillFrom == null || s.Boat.Pos.XYZ.SquareDistanceTo(s.StillFrom) > 9) { s.StillFrom = s.Boat.Pos.XYZ; s.StillFor = 0; }
