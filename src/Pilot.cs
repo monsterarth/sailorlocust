@@ -1462,7 +1462,26 @@ namespace SailorLocust
             waitLocal = WaitLeft;
             StuckCount = 0; path = null; Route = null;
             SetStatus("status-waiting", marker.Name, (int)Math.Ceiling(WaitLeft));
+            if (marker.Dock) RingArrival(boat);
             Arrived?.Invoke(locust, marker);
+        }
+
+        /// <summary>The ship's bell as it ties up at a dock: ArrivalBellStrokes strokes 1.5 s apart, where it lies, heard as far as BellRange.</summary>
+        void RingArrival(Entity boat)
+        {
+            SailorConfig cfg = SailorLocustSystem.Config;
+            if (cfg.ArrivalBellStrokes <= 0 || string.IsNullOrWhiteSpace(cfg.BellSound)) return;
+            var sound = new AssetLocation(cfg.BellSound.Trim());
+            double x = boat.Pos.X, y = boat.Pos.Y, z = boat.Pos.Z;
+            float range = cfg.BellRange;
+            Ring(sound, x, y, z, range);
+            for (int i = 1; i < Math.Min(cfg.ArrivalBellStrokes, 4); i++) sapi.Event.RegisterCallback(_ => Ring(sound, x, y, z, range), 1500 * i);
+        }
+
+        void Ring(AssetLocation sound, double x, double y, double z, float range)
+        {
+            try { sapi.World.PlaySoundAt(sound, x, y, z, null, false, range, 1f); }
+            catch (Exception e) { sapi.Logger.Warning("[sailorlocust] the bell could not ring: " + e.Message); }
         }
 
         void Stuck(Entity boat, Marker marker)

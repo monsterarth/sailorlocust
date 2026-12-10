@@ -61,6 +61,8 @@ namespace SailorLocust
         public string BellSound = "game:sounds/effect/deepbell";
         /// <summary>Blocks around the boat at which the bell is heard.</summary>
         public float BellRange = 48;
+        /// <summary>Strokes of the same bell when a boat ties up at a dock (0: none): two, so it is told by ear from the one stroke before it leaves.</summary>
+        public int ArrivalBellStrokes = 2;
         /// <summary>True: a boat about to leave a dock stays on, when need be, until the boat of its line that left that dock before it is a round time / boats of the line ahead (nine tenths of it at least), so the boats of a line spread out by themselves.</summary>
         public bool KeepLinesSpaced = true;
         /// <summary>The version of this file: one written by an older version of the mod is brought up to the defaults that changed since.</summary>

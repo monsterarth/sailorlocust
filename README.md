@@ -71,6 +71,7 @@ never leaves the world. `OffscreenSailing: false` in the config turns this off (
 | `BellSecondsBefore` | `10` | seconds before a boat leaves a dock at which its bell rings (0: no bell) |
 | `BellSound` | `game:sounds/effect/deepbell` | the bell's sound; any sound asset the server and the players have (empty: no bell) |
 | `BellRange` | `48` | blocks around the boat at which the bell is heard |
+| `ArrivalBellStrokes` | `2` | strokes of the same bell when a boat ties up at a dock, told apart from the one stroke before it leaves (0: no bell on arrival) |
 
 Staff commands (privilege `controlserver`):
 
