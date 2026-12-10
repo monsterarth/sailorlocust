@@ -382,6 +382,13 @@ namespace SailorLocust
 
         public static string T(string key, params object[] args) { return Lang.Get(Domain + ":" + key, args); }
 
+        /// <summary>
+        /// Text for the chat, which reads it as VTML, and the game joins a tab's whole history into one VTML text: a bare
+        /// &lt; or &gt; (a line "Capital &gt; South Dock", a name a player typed) opens a tag that never closes, and every
+        /// later line of that tab goes unseen until the player clears the chat. Written as &amp;lt; and &amp;gt;, they show as they are.
+        /// </summary>
+        public static string ChatSafe(string text) { return text?.Replace("<", "&lt;").Replace(">", "&gt;"); }
+
         /// <summary>Puts a new sailor locust at the helm of that boat. Returns the reason it could not, as a lang key, or null.</summary>
         public string Install(Entity boat, string ownerUid, out EntitySailorLocust locust, string shipId = null)
         {
@@ -479,7 +486,7 @@ namespace SailorLocust
             {
                 SailorLocustSystem system = world.Api.ModLoader.GetModSystem<SailorLocustSystem>();
                 string text = system?.Watch?.Arrivals(be.MarkerName, blockSel.Position.X, blockSel.Position.Z);
-                if (text != null) sp.SendMessage(GlobalConstants.GeneralChatGroup, text, EnumChatType.Notification);
+                if (text != null) sp.SendMessage(GlobalConstants.GeneralChatGroup, SailorLocustSystem.ChatSafe(text), EnumChatType.Notification);
             }
             return true;
         }
@@ -650,6 +657,12 @@ namespace SailorLocust
 
     public static class SailorCommands
     {
+        // what a command answers a player goes to the chat, where names and lines are made safe (SailorLocustSystem.ChatSafe);
+        // the server console shows it as it is
+        static string ForCaller(TextCommandCallingArgs args, string text) { return args?.Caller?.Player != null ? SailorLocustSystem.ChatSafe(text) : text; }
+        static TextCommandResult Ok(TextCommandCallingArgs args, string text) { return TextCommandResult.Success(ForCaller(args, text)); }
+        static TextCommandResult Fail(TextCommandCallingArgs args, string text) { return TextCommandResult.Error(ForCaller(args, text)); }
+
         public static void Register(SailorLocustSystem system)
         {
             ICoreServerAPI api = system.sapi;
@@ -664,7 +677,7 @@ namespace SailorLocust
                         var sb = new StringBuilder();
                         sb.AppendLine(listed.Count + " docks and buoys:");
                         for (int i = 0; i < listed.Count; i++) sb.AppendLine((i + 1) + ". " + Describe(listed[i]));
-                        return TextCommandResult.Success(sb.ToString());
+                        return Ok(args, sb.ToString());
                     })
                 .EndSubCommand()
                 .BeginSubCommand("tp")
@@ -673,11 +686,11 @@ namespace SailorLocust
                     .HandleWith(args =>
                     {
                         Entity me = args.Caller.Player?.Entity;
-                        if (me == null) return TextCommandResult.Error("Only a player in the world can be taken there.");
+                        if (me == null) return Fail(args, "Only a player in the world can be taken there.");
                         Marker m = Pick(system, args[0] as string, me.Pos.X, me.Pos.Z);
-                        if (m == null) return TextCommandResult.Error("Unknown dock or buoy: see /sailor list.");
+                        if (m == null) return Fail(args, "Unknown dock or buoy: see /sailor list.");
                         me.TeleportToDouble(m.X + 0.5, m.Y + 2, m.Z + 0.5);
-                        return TextCommandResult.Success("Taken to " + Describe(m));
+                        return Ok(args, "Taken to " + Describe(m));
                     })
                 .EndSubCommand()
                 .BeginSubCommand("remove")
@@ -687,9 +700,9 @@ namespace SailorLocust
                     {
                         Entity me = args.Caller.Entity;
                         Marker m = Pick(system, args[0] as string, me?.Pos.X ?? 0, me?.Pos.Z ?? 0);
-                        if (m == null) return TextCommandResult.Error("Unknown dock or buoy: see /sailor list.");
+                        if (m == null) return Fail(args, "Unknown dock or buoy: see /sailor list.");
                         RemoveMarker(system, m);
-                        return TextCommandResult.Success("Removing " + Describe(m) + ". /sailor list shows what is left.");
+                        return Ok(args, "Removing " + Describe(m) + ". /sailor list shows what is left.");
                     })
                 .EndSubCommand()
                 .BeginSubCommand("orders")
@@ -698,12 +711,12 @@ namespace SailorLocust
                     .HandleWith(args =>
                     {
                         EntitySailorLocust locust = PickLocust(api, args.Caller.Player);
-                        if (locust == null) return TextCommandResult.Error(NoLocust);
+                        if (locust == null) return Fail(args, NoLocust);
                         string text = OrdersText(args[0] as string);
                         string problem = CheckOrders(system, text);
-                        if (problem != null) return TextCommandResult.Error(problem);
+                        if (problem != null) return Fail(args, problem);
                         FleetWatch.ApplyOrders(locust, text);
-                        return TextCommandResult.Success("Orders given to the locust of " + BoatName(locust) + ": " + text.Replace("\n", " | "));
+                        return Ok(args, "Orders given to the locust of " + BoatName(locust) + ": " + text.Replace("\n", " | "));
                     })
                 .EndSubCommand()
                 .BeginSubCommand("copyorders")
@@ -711,13 +724,13 @@ namespace SailorLocust
                     .HandleWith(args =>
                     {
                         IPlayer player = args.Caller.Player;
-                        if (player == null) return TextCommandResult.Error("Only a player in the world can copy orders.");
+                        if (player == null) return Fail(args, "Only a player in the world can copy orders.");
                         EntitySailorLocust locust = PickLocust(api, player);
-                        if (locust == null) return TextCommandResult.Error(NoLocust);
+                        if (locust == null) return Fail(args, NoLocust);
                         string text = locust.WatchedAttributes.GetString("orders", "");
-                        if (Orders.Parse(text).Count == 0) return TextCommandResult.Error("That locust has no orders yet.");
+                        if (Orders.Parse(text).Count == 0) return Fail(args, "That locust has no orders yet.");
                         copied[player.PlayerUID] = text;
-                        return TextCommandResult.Success("Copied: " + text.Replace("\n", " | ") + ". Now /sailor pasteorders by the next locust.");
+                        return Ok(args, "Copied: " + text.Replace("\n", " | ") + ". Now /sailor pasteorders by the next locust.");
                     })
                 .EndSubCommand()
                 .BeginSubCommand("pasteorders")
@@ -725,11 +738,11 @@ namespace SailorLocust
                     .HandleWith(args =>
                     {
                         IPlayer player = args.Caller.Player;
-                        if (player == null || !copied.TryGetValue(player.PlayerUID, out string text)) return TextCommandResult.Error("Nothing copied yet: /sailor copyorders by a locust first.");
+                        if (player == null || !copied.TryGetValue(player.PlayerUID, out string text)) return Fail(args, "Nothing copied yet: /sailor copyorders by a locust first.");
                         EntitySailorLocust locust = PickLocust(api, player);
-                        if (locust == null) return TextCommandResult.Error(NoLocust);
+                        if (locust == null) return Fail(args, NoLocust);
                         FleetWatch.ApplyOrders(locust, text);
-                        return TextCommandResult.Success("Orders given to the locust of " + BoatName(locust) + ": " + text.Replace("\n", " | "));
+                        return Ok(args, "Orders given to the locust of " + BoatName(locust) + ": " + text.Replace("\n", " | "));
                     })
                 .EndSubCommand()
                 .BeginSubCommand("start")
@@ -737,10 +750,10 @@ namespace SailorLocust
                     .HandleWith(args =>
                     {
                         EntitySailorLocust locust = PickLocust(api, args.Caller.Player);
-                        if (locust == null) return TextCommandResult.Error(NoLocust);
-                        if (Orders.Parse(locust.WatchedAttributes.GetString("orders", "")).Count == 0) return TextCommandResult.Error("That locust has no orders yet.");
+                        if (locust == null) return Fail(args, NoLocust);
+                        if (Orders.Parse(locust.WatchedAttributes.GetString("orders", "")).Count == 0) return Fail(args, "That locust has no orders yet.");
                         locust.SetRunning(true);
-                        return TextCommandResult.Success("The locust of " + BoatName(locust) + " sets sail.");
+                        return Ok(args, "The locust of " + BoatName(locust) + " sets sail.");
                     })
                 .EndSubCommand()
                 .BeginSubCommand("stop")
@@ -748,9 +761,9 @@ namespace SailorLocust
                     .HandleWith(args =>
                     {
                         EntitySailorLocust locust = PickLocust(api, args.Caller.Player);
-                        if (locust == null) return TextCommandResult.Error(NoLocust);
+                        if (locust == null) return Fail(args, NoLocust);
                         locust.SetRunning(false);
-                        return TextCommandResult.Success("The locust of " + BoatName(locust) + " drops anchor.");
+                        return Ok(args, "The locust of " + BoatName(locust) + " drops anchor.");
                     })
                 .EndSubCommand()
                 .BeginSubCommand("removebuoys")
@@ -761,9 +774,9 @@ namespace SailorLocust
                         var buoys = new List<Marker>();
                         foreach (Marker m in system.Markers.All) if (!m.Dock) buoys.Add(m);
                         if (!string.Equals(args[0] as string, "confirm", StringComparison.OrdinalIgnoreCase))
-                            return TextCommandResult.Success(buoys.Count + " buoy(s) would go, the docks stay. To do it: /sailor removebuoys confirm");
+                            return Ok(args, buoys.Count + " buoy(s) would go, the docks stay. To do it: /sailor removebuoys confirm");
                         foreach (Marker m in buoys) RemoveMarker(system, m);
-                        return TextCommandResult.Success("Removing " + buoys.Count + " buoy(s); one far away goes once its chunk is loaded. /sailor list shows what is left.");
+                        return Ok(args, "Removing " + buoys.Count + " buoy(s); one far away goes once its chunk is loaded. /sailor list shows what is left.");
                     })
                 .EndSubCommand()
                 .BeginSubCommand("fleet")
@@ -774,7 +787,7 @@ namespace SailorLocust
                         var sb = new StringBuilder();
                         sb.AppendLine(all.Count + " boat(s) under orders:");
                         foreach (ShipView v in all) sb.AppendLine(v.Title + " at " + (int)v.X + " " + (int)v.Z + ", " + v.Detail);
-                        return TextCommandResult.Success(sb.ToString());
+                        return Ok(args, sb.ToString());
                     })
                 .EndSubCommand()
                 .BeginSubCommand("route")
@@ -785,11 +798,11 @@ namespace SailorLocust
                         // names may have spaces, so the two ends are split at " to "
                         string text = (args[0] as string ?? "").Trim();
                         int cut = text.IndexOf(" to ", StringComparison.OrdinalIgnoreCase);
-                        if (cut < 0) return TextCommandResult.Error("Write it as: /sailor route Capital to South Dock (names or numbers from /sailor list)");
+                        if (cut < 0) return Fail(args, "Write it as: /sailor route Capital to South Dock (names or numbers from /sailor list)");
                         Marker a = PickStop(system, text.Substring(0, cut)), b = PickStop(system, text.Substring(cut + 4));
-                        if (a == null || b == null) return TextCommandResult.Error("Unknown dock or buoy: see /sailor list.");
+                        if (a == null || b == null) return Fail(args, "Unknown dock or buoy: see /sailor list.");
                         List<Vec2d> route = system.Ocean.FindRoute(a.X, a.Z, b.X, b.Z, out string how);
-                        return TextCommandResult.Success(how + ": " + route.Count + " points, " + (int)OceanGrid.Length(route) + " blocks (straight line " + (int)Math.Sqrt((a.X - b.X) * (double)(a.X - b.X) + (a.Z - b.Z) * (double)(a.Z - b.Z)) + ")");
+                        return Ok(args, how + ": " + route.Count + " points, " + (int)OceanGrid.Length(route) + " blocks (straight line " + (int)Math.Sqrt((a.X - b.X) * (double)(a.X - b.X) + (a.Z - b.Z) * (double)(a.Z - b.Z)) + ")");
                     })
                 .EndSubCommand();
         }

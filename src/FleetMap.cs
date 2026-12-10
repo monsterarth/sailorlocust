@@ -417,7 +417,7 @@ namespace SailorLocust
             return ship.BoatCode.Substring(ship.BoatCode.IndexOf(':') + 1);
         }
 
-        static void Tell(IServerPlayer player, string text) { player.SendMessage(GlobalConstants.GeneralChatGroup, "[Sailor Locust] " + text, EnumChatType.CommandSuccess); }
+        static void Tell(IServerPlayer player, string text) { player.SendMessage(GlobalConstants.GeneralChatGroup, "[Sailor Locust] " + SailorLocustSystem.ChatSafe(text), EnumChatType.CommandSuccess); }
 
         string OwnerName(string uid)
         {
